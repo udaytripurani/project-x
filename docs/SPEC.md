@@ -74,7 +74,7 @@ Short aliases such as "titan", "bel" and "jio" can match the wrong company. Ambi
 
 ### Pre-market run
 
-Outside market hours the collector runs briefly at 18:00, 21:00, 23:55, 03:00 and 06:00, every day including weekends, then stops. The full engine starts before the open and prepares a stock list. Times are provisional.
+One command, `newstrade start`, runs everything in this section and the live session. Outside market hours the collector runs briefly at 18:00, 21:00, 23:55, 03:00 and 06:00, every day including weekends, then stops. The full engine starts before the open and prepares a stock list. Times are provisional.
 
 | Time | Step |
 |---|---|

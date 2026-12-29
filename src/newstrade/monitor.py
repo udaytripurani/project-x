@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS quotes (
     symbol TEXT NOT NULL, at TEXT NOT NULL, price REAL NOT NULL, change_10s REAL, spread_pct REAL, volume REAL,
     vwap REAL, PRIMARY KEY (symbol, at)
 );
+CREATE TABLE IF NOT EXISTS price_checks (at TEXT PRIMARY KEY, minutes_late INTEGER NOT NULL);
 """
 PEERS = 6
 PRE_OPEN = -15  # 9:00
@@ -50,6 +51,10 @@ class Watcher:
         self._days: dict[tuple[str, date], list[market.Day]] = {}
         self._normal: dict[tuple[str, date], Normal] = {}
         self._history: dict[tuple[str, date], dict] = {}
+
+    @staticmethod
+    def create_tables(store: Store) -> None:
+        store.db.executescript(SCHEMA)
 
     def days(self, key: str, today: date) -> list[market.Day]:
         if (key, today) not in self._days:
@@ -132,6 +137,14 @@ class Watcher:
 
     # Live
 
+    def check_delay(self, today: date) -> None:
+        """Record whether the last finished minute had been published. Nifty always trades."""
+        at = datetime.now(IST)
+        candles = self.prices.session(NIFTY, today, minute_of(at))
+        late = minute_of(at) - 1 - (candles[-1].minute if candles else -1)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO price_checks VALUES (?,?)", (at.isoformat(timespec="seconds"), late))
+
     def record(self, row: dict, reaction: Reaction, now: datetime) -> None:
         published = datetime.fromisoformat(row["first_published_at"])
         seen, analysed = (datetime.fromisoformat(row[k]) for k in ("first_seen_at", "analysed_at"))
@@ -206,6 +219,8 @@ def _measure_all(
         try:
             if live:
                 watcher.prices.load_today(key)
+                if key == NIFTY:
+                    watcher.check_delay(today)
             watcher.days(key, today)
             if key.startswith("NSE_EQ"):
                 watcher.history(key, today)

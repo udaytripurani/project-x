@@ -50,29 +50,18 @@ any setups, assuming the news was confirmed and scored 80.
 
 ```bash
 .venv/bin/newstrade telegram   # finds your chat ID; once it is in .env, sends a test message
-.venv/bin/newstrade live       # start about 8:00 on a trading day; stops itself after 15:30
+.venv/bin/newstrade start      # the single switch: leave it running; Ctrl-C stops everything
 .venv/bin/newstrade results    # results so far against the baseline
 ```
 
-`live` collects, analyses, sends the watchlist at 9:00, watches from 9:15 and sends signals to
-Telegram. It replaces `run`, `premarket` and `monitor`, so do not run those beside it. Without
-Telegram keys it prints the messages instead. It stops when the terminal closes or the Mac sleeps.
+`start` does everything. It collects news briefly at 18:00, 21:00, 23:55, 03:00 and 06:00. On
+trading days it collects and analyses from 8:00, sends the watchlist at 9:00, watches from 9:15 and
+sends signals to Telegram until 15:30. Nothing else needs to run beside it. It stops if the terminal
+is closed. It keeps a Mac from sleeping by itself, but not with the lid closed; a collection missed
+that way runs on waking. Without Telegram keys it prints the messages instead.
 
 Signals are in the `signals` table. Every setup found is in `decisions`, with the reasons it was
 rejected. Changing a rule, prompt or setting starts a new rules version with its own results.
-
-### Scheduled runs on macOS
-
-`deploy/local.newstrade.collect.plist` runs `newstrade once` at 18:00, 21:00, 23:55, 03:00 and
-06:00. Its paths are for this machine; edit them if the project moves.
-
-```bash
-cp deploy/local.newstrade.collect.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.newstrade.collect.plist   # turn on
-launchctl bootout gui/$(id -u)/local.newstrade.collect                                  # turn off
-```
-
-The log is `data/collect.log`. If the Mac is asleep at a run time, the run happens when it wakes.
 
 Before running it for long periods, read each publisher's terms. NSE's website terms prohibit
 automated collection; see the accepted risk in section 3 of the spec. To drop a source, remove

@@ -1,4 +1,4 @@
-"""The all-day service: collect, analyse, list, watch and signal."""
+"""One trading day: collect, analyse, list, watch and signal."""
 
 from __future__ import annotations
 
@@ -97,19 +97,19 @@ def check_quiet(store: Store, now: datetime, alerts: Alerts) -> None:
 
 def run(path: Path, universe: Universe, since: datetime, stop: threading.Event) -> None:
     alerts, store = Alerts(), Store(path)
-    threads = []
+    threads, finished = [], threading.Event()
     try:
         today = datetime.now(IST).date()
         flagged = surveillance.load(today, since.date())
         watcher = monitor.Watcher(store, universe)
         trader = Trader(store, watcher, since, flagged, alerts)
-        alerts.send(f"Service started. Rules version {trader.run}. Signals only; no orders are placed.")
+        alerts.send(f"Trading day {today:%d %b}: preparing. Rules version {trader.run}.")
         if flagged is None:
             alerts.problem("surveillance", "NSE surveillance list is unavailable; all signals are blocked")
         trader.settle_earlier(today)
         threads = [
-            keep_running("collector", lambda: collect(path, universe, stop, alerts), stop, alerts),
-            keep_running("analysis", lambda: analyse_often(path, universe, since, stop, alerts), stop, alerts),
+            keep_running("collector", lambda: collect(path, universe, finished, alerts), finished, alerts),
+            keep_running("analysis", lambda: analyse_often(path, universe, since, finished, alerts), finished, alerts),
         ]
         shown = ""
 
@@ -145,7 +145,7 @@ def run(path: Path, universe: Universe, since: datetime, stop: threading.Event) 
             trader.settle_day(today, SESSION_MINUTES, again=True)
             alerts.send(day_summary(store, today))
     finally:
-        stop.set()
+        finished.set()
         for thread in threads:
             thread.join()
         store.close()

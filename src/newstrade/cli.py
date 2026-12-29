@@ -13,7 +13,7 @@ from pathlib import Path
 
 import requests
 
-from newstrade import alerts, config, live, monitor, trader, upstox
+from newstrade import alerts, config, monitor, service, trader, upstox
 from newstrade.analysis import Analyser, watchlist
 from newstrade.collector import Collector
 from newstrade.feeds import IST, USER_AGENT
@@ -81,6 +81,14 @@ def report(store: Store) -> str:
     ).fetchone()
     lines.append(f"\nevents: {events}, with an official source: {official}")
     lines.append("Delay counts only items that appeared while polling was running.")
+    monitor.Watcher.create_tables(store)
+    checks, ready, worst = store.db.execute(
+        "SELECT COUNT(*), COALESCE(SUM(minutes_late=0),0), MAX(minutes_late) FROM price_checks"
+    ).fetchone()
+    if checks:
+        lines.append(f"\nUpstox prices: the last finished minute was ready on {ready} of {checks} checks; worst {worst} min late.")
+    else:
+        lines.append("\nUpstox prices: delay not measured yet; it needs a live session.")
     return "\n".join(lines)
 
 
@@ -145,7 +153,7 @@ def replay(store: Store, universe: Universe, symbol: str, news: datetime, day: d
 
 
 COMMANDS = (
-    "run", "once", "report", "financials", "premarket", "monitor", "replay", "live", "results", "telegram",
+    "run", "once", "report", "financials", "premarket", "monitor", "replay", "start", "results", "telegram",
 )  # fmt: skip
 
 
@@ -176,6 +184,12 @@ def main() -> int:
         stop = threading.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
+        if args.command == "start":
+            lock = service.only_one(args.data_dir)
+            service.stay_awake()
+            service.run(args.data_dir, load_universe, trading_holidays, stop)
+            lock.close()
+            return 0
         universe = load_universe(args.data_dir)
         if args.command == "financials":
             checked, failed = Analyser(store, universe).refresh_financials(datetime.now(IST))
@@ -194,13 +208,6 @@ def main() -> int:
             since = upstox.previous_close(now, trading_holidays())
             trader.Trader(store, monitor.Watcher(store, universe), since, None, alerts.Alerts()).settle_earlier(now.date())
             print(trader.results(store, args.run or run_id()))
-            return 0
-        if args.command == "live":
-            now, holidays = datetime.now(IST), trading_holidays()
-            if now.weekday() >= 5 or now.date() in holidays or now >= now.replace(hour=15, minute=30):
-                print("The market is closed for today. Start this on a trading day, ideally at 8:00.")
-                return 0
-            live.run(args.data_dir / "newstrade.sqlite", universe, upstox.previous_close(now, holidays), stop)
             return 0
         if args.command == "replay":
             print(replay(store, universe, args.symbol.upper(), args.news.replace(tzinfo=IST), args.day))
