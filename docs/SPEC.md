@@ -1,0 +1,271 @@
+# News-to-trade signal engine: v1 specification
+
+Status: draft for review, 30 December 2026. No code exists yet.
+
+Items marked **(provisional)** are starting values chosen without outcome data. Keep them in configuration, not in code.
+
+## 1. Goal and limits
+
+The engine reads Indian company news, judges it, watches how the stock reacts, and sends an intraday long signal with entry, stop-loss and target.
+
+- **Users:** internal only. Take legal advice on SEBI Research Analyst rules before sharing signals with anyone else.
+- **Stocks:** Nifty 500, subject to liquidity and surveillance filters.
+- **Direction and horizon:** long only, same day only.
+- **Edge:** better judgement of news over the following minutes, not speed.
+- **Budget:** under ₹10,000 a month for data, LLM and hosting. One developer, no deadline.
+
+Out of scope: order execution, trade management, short signals, multi-day holding, dashboard, historical news backtest.
+
+## 2. Pipeline
+
+1. Collect news and record timestamps.
+2. Map to stocks, remove duplicates, link to an event.
+3. Set verification status.
+4. LLM extracts facts; Python validates them and calculates the News Quality Score (NQS).
+5. Start live price monitoring for qualified stocks and backfill earlier candles.
+6. Calculate the Market Reaction Score (MRS) and price extension state.
+7. Detect one of four setups.
+8. Run all blocks and checks.
+9. Calculate entry, stop and target. Send to Telegram.
+10. Log the outcome.
+
+Pre-market and live news use the same pipeline. The build starts with a thin end-to-end version of it, with all four setups included.
+
+## 3. News collection
+
+### Sources
+
+| Source | Use | Poll interval in market hours |
+|---|---|---|
+| NSE RSS feeds | Main source of confirmed filings | 60 s |
+| SEBI and RBI RSS | Confirmation for regulatory events naming a company | 2 min |
+| Upstox News API | Headline, summary, link; publisher not named | 2 min |
+| Media RSS already in stockpro | Early reports and context | 2 min |
+
+Disabled: NSE JSON endpoint, all BSE sources, Moneycontrol, Financial Express, NDTV Profit, ThePrint (returns no valid feed).
+
+**Accepted risk:** NSE's website terms prohibit automated collection, and NSE is the only broad source of company filings. If its feed fails or is blocked, almost no news can become CONFIRMED. The engine must then alert, keep building watchlists, and send no signals based on unconfirmed news. It must not try to get around a block.
+
+### Reusing stockpro
+
+Copy only the news collector, source list and data models from `udaytripurani/stockpro`. Leave that repository unchanged. Each fix below needs a test.
+
+| Current behaviour | Required change |
+|---|---|
+| Stock list has 30 names | Load Nifty 500 with symbols, names, ISINs, sectors and aliases |
+| All RSS items are marked not official | Use the source's own official flag |
+| Some times without a timezone are read as UTC | Set a timezone per source; treat Indian feeds without one as IST |
+| A missing publish time becomes the current time | Leave it empty and block the item from signalling |
+| Same stock, same day, same headline is dropped | Compare link and body too, since a filing title may be only the company name |
+| Events link only within one date | Link across days, so a later confirmation joins its first report |
+| Fetch time is taken once per source | Record it per item when first seen |
+| Sources run once, in sequence | Run continuously and in parallel, with separate timeouts |
+| Full text is limited to 3 articles per source | Fetch it for every mapped candidate the publisher permits |
+
+Short aliases such as "titan", "bel" and "jio" can match the wrong company. Ambiguous matches need a second identifying term.
+
+### Timestamps
+
+Store these separately, in IST:
+
+- **Published:** earliest publication time across linked sources, with the source name.
+- **Ingested:** when this engine first saw the item.
+- **Analysed:** when analysis finished.
+
+## 4. Verification
+
+| Status | Meaning | Effect |
+|---|---|---|
+| CONFIRMED | Company announcement, filing, exchange or other authoritative source | Can proceed to a signal |
+| CREDIBLE_UNCONFIRMED | Credible publisher, not yet confirmed | Watchlist only |
+| UNVERIFIED | Anonymous, single unverified report, social media or speculation | Rejected |
+| DENIED | Explicitly denied by the company or authority | Catalyst invalidated |
+| CONTRADICTED | Reliable evidence conflicts with it | Catalyst invalidated |
+
+Rules:
+
+- Repeats of one original report are not independent confirmation. Upstox items cannot count as independent, because the publisher is not named.
+- Price or volume movement never changes verification status.
+- New information updates the existing event. Original timestamps are kept, and NQS is recalculated only if facts materially change.
+- NQS, verification status and verification confidence are stored separately. A high NQS never makes a rumour eligible.
+- Confirmation is not treated as new news if the market already reacted to the first report.
+
+## 5. News analysis
+
+### LLM extraction
+
+Use DeepSeek V4.1 Flash through a third-party host (not DeepSeek's own API), behind a replaceable interface and with a daily spending cap. No benchmark is planned. Store every prompt, response and model version so errors can be traced.
+
+The LLM returns structured facts and does not give a score:
+
+- What happened, catalyst category and sentiment.
+- Order value, contract duration, counterparty and other stated figures.
+- Stage: rumour, discussion, negotiation, proposed, signed or completed.
+- Whether the news is new, and whether its impact is short or long term.
+- Effect on revenue, earnings, margins or growth.
+- For unconfirmed reports: original publisher, publication time, named or anonymous sources, number of independent sources, company response, and confidence.
+
+It must keep phrases such as "sources say" as unconfirmed. Python rejects malformed output, and rejects figures that do not appear in the source text. If the LLM fails or the cap is reached, the item cannot signal.
+
+### News Quality Score (provisional)
+
+Python calculates NQS from 0 to 100. Price movement is never an input.
+
+| Component | Points |
+|---|---|
+| Size relative to company revenue or profit | 40 |
+| Catalyst category | 20 |
+| Newness against earlier disclosures | 20 |
+| Stage of the event | 10 |
+| Completeness of financial detail | 10 |
+
+Negative news blocks a long signal whatever the score. Company revenue and profit come from a free API or library, still to be chosen (section 13). Store the reporting period with each figure. If data is missing or out of date, size scores zero and the item is flagged.
+
+## 6. Market data
+
+Upstox is the only market data source, using its read-only Analytics Token. Expect 5 depth levels. Its real tick rate is unconfirmed, so design for roughly one snapshot per second.
+
+- Live monitoring starts only once news qualifies or enters the watchlist.
+- Prices before that point come from 1-minute candles, so pre-news prices are accurate only to the minute.
+- Collect price, volume, traded value, VWAP, spread and depth, plus Nifty and sector indices.
+- Relative volume compares with the same time of day in past sessions.
+- Buying/selling imbalance is left out of v1 because the data is too thin to support it.
+
+### Market Reaction Score (provisional)
+
+| Component | Points |
+|---|---|
+| Relative volume | 30 |
+| Volatility-adjusted return since publication | 20 |
+| Strength against Nifty and sector | 20 |
+| Position relative to VWAP | 15 |
+| Price structure | 15 |
+
+Also classify each reaction as strong buying, absorption/flat, negative, or delayed momentum.
+
+## 7. Price extension and chase detection
+
+Record the price just before publication, at publication, at ingestion and when analysis completes.
+
+- **Moved before publication:** existing movement. Do not attribute it to the news.
+- **Moved between publication and ingestion:** possibly a missed reaction. Do not assume an opportunity remains.
+
+| State | Meaning | Provisional rule |
+|---|---|---|
+| Fresh | Little extension | Below the 80th percentile of normal moves |
+| Early | Some movement, may still be developing | 80th to 95th percentile |
+| Extended | Large move already made | Above the 95th percentile |
+| Exhausted | Momentum fading or reversing | Extended, then below VWAP or making lower lows |
+
+Calibration:
+
+- Use 1, 5, 15 and 30-minute returns from historical candles, adjusted for each stock's volatility and time of day.
+- Add VWAP deviation and ATR-adjusted distance from the breakout level.
+- Fall back to sector or liquid-universe distributions when a stock's history is short.
+- Recalibrate from logged news events between test runs, never during one.
+
+Extended stocks stay monitored. They can signal only after a new pullback, consolidation breakout or VWAP reclaim forms and passes every check. Extension is then measured from the new setup's breakout level. Exhausted stocks cannot signal until a new setup forms.
+
+## 8. Setups (provisional rules)
+
+| Setup | Condition and trigger | Stop |
+|---|---|---|
+| Consolidation breakout | At least 10 minutes in a tight range above VWAP, then a 1-minute close above the range on raised volume | Below the range low |
+| Pullback continuation | Retraces 30–60% of the news move, holds VWAP, then breaks the prior candle's high | Below the pullback low |
+| VWAP reclaim | At least 5 minutes below VWAP, then two 1-minute closes above it on raised volume | Below the recent low |
+| Immediate momentum | Fresh state only, within 10 minutes of ingestion, high relative volume | Below the last 5-minute low |
+
+Monitoring starts at 9:15. There is no fixed waiting period, but the earliest possible consolidation breakout is about 9:25.
+
+## 9. Signal decision
+
+Every condition must hold:
+
+1. Status is CONFIRMED and sentiment is positive.
+2. NQS is at least 60 and MRS is at least 60.
+3. The 50/50 blend of NQS and MRS is at least 70.
+4. The extension state permits a new entry.
+5. One setup is confirmed.
+6. No safety block applies.
+
+**Safety blocks:** wide spread, low traded value, surveillance or trade-to-trade list, stale price or reference data, missing publish time, expired or duplicate news, stop too wide, target beyond the price band.
+
+**Limits (provisional):**
+
+- 20-day median traded value of at least ₹10 crore.
+- Live spread of at most 0.15%.
+- Stop between 0.4% and 1.5% below entry.
+
+**Resistance:** reject if today's high, the previous day's high or the 20-day high lies between entry and target, unless the breakout itself clears it.
+
+### Market conditions
+
+Levels scale with Nifty's 20-day average daily range (ADR). The multiples are provisional.
+
+| Condition | Definition | Effect |
+|---|---|---|
+| Normal | Neither condition below | Standard rules |
+| Weak | Nifty down at least 0.5 × ADR and below VWAP | MRS must be at least 70, and the stock must be stronger than Nifty and its sector |
+| Sharp fall | Nifty down at least 1.25 × ADR | Blocked, unless MRS is at least 80 and the stock is up on the day and above VWAP |
+
+### Timing
+
+- News is valid for 2 hours from ingestion. Overnight news counts from 9:15.
+- Official confirmation restarts the window only if it adds new facts. Extension is still measured from before the first report.
+- No new signals after 14:30. Open signals close in the log at 15:15.
+- Session times are dated configuration, because NSE changed them during 2026.
+
+## 10. Signal output
+
+- **Entry:** the setup's trigger price.
+- **Target:** entry plus twice the distance from entry to stop (2R).
+- **Expiry:** 10 minutes after sending, or earlier if price runs past entry by more than 0.25R.
+- **Limit:** one signal per news event. The first valid setup wins and the rest are logged. A second is allowed only if the first expired unfilled.
+
+The Telegram message shows stock, setup, entry, stop, target, expiry, NQS, MRS, extension state, expected slippage, signal time, a one-line reason and the news link.
+
+## 11. Proof of value
+
+The automatic log is the official record. Manual paper trades are a second check.
+
+**Log everything:** events, LLM output, scores, extension states, rejections with reasons, near misses, signals and later prices.
+
+**Paper fill rules:**
+
+- A signal fills if price reaches entry before expiry.
+- If one candle touches both stop and target, count the stop.
+- Deduct brokerage, taxes and slippage. Slippage is at least half the live spread.
+
+**Baseline:** for each confirmed news event with relative volume of at least 2, buy at the next 1-minute close, with a stop at the last 10-minute low and a 2R target (provisional). Apply the same costs.
+
+**Verdict at 100 filled signals in total:** continue only if the average net result per signal is clearly positive in R and better than the baseline.
+
+- Freeze rules, weights, thresholds, prompts and model during a run. Changing any of them starts a new run.
+- 100 signals across four setups is about 25 each, which is too few to judge a setup alone.
+
+## 12. Running it
+
+- One Python service and one database on a small cloud server in an Indian region.
+- Refresh the stock list, surveillance list, price bands and trade-to-trade status before each session. Block signals if they are out of date.
+- Send a Telegram alert when a feed goes quiet, prices stop, the LLM fails, the spending cap is reached or the service restarts.
+- Keep tokens and keys outside the repository.
+
+## 13. Open items
+
+Resolve before the official test run:
+
+1. Whether NSE RSS works reliably from the chosen server, and what its items contain. stockpro recorded success on 28 December 2026; separate checks from another network failed.
+2. NSE feed delay during market hours.
+3. Whether the NSE index, surveillance and price band files download from the server.
+4. Terms of each media publisher on automated and LLM use. Disable any that prohibit it.
+5. Which free API or library supplies company revenue and profit: accuracy, Nifty 500 coverage and terms of use.
+6. Provider for DeepSeek V4.1 Flash: JSON schema support, response time, data terms, and monthly cost at real news volume.
+
+## 14. Build order
+
+1. Copy and fix the collector. Run it live to measure feed delay and news volume.
+2. Add event linking, verification status, LLM extraction and NQS.
+3. Add Upstox prices, extension calibration and MRS.
+4. Add all four setups, checks, Telegram alerts and outcome logging.
+5. Run live for a short shakedown and fix faults.
+6. Freeze the rules and start the 100-signal test.
