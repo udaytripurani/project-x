@@ -68,6 +68,26 @@ NSE corporate action and insider trading feeds, and SEBI's feed, do not give rel
 
 Short aliases such as "titan", "bel" and "jio" can match the wrong company. Ambiguous matches need a second identifying term.
 
+### Pre-market run
+
+Outside market hours the collector runs briefly at 18:00, 21:00, 23:55, 03:00 and 06:00, every day including weekends, then stops. The full engine starts before the open and prepares a stock list. Times are provisional.
+
+| Time | Step |
+|---|---|
+| 8:00 | Start. Refresh stock, surveillance and price band lists. Collect everything published since the last session's close, including weekends and holidays |
+| 8:00–8:55 | Verify, extract facts and score. Keep polling for new items |
+| 9:00 | Send the opening watchlist to Telegram |
+| 9:00–9:15 | Keep polling. Send an update only if the list changes. Record the pre-open price for information |
+| 9:15 | Start live monitoring of the listed stocks |
+
+- **Watchlist contents:** stock, headline, NQS, verification status, news time and link, sorted by NQS. CONFIRMED stocks are listed first. CREDIBLE_UNCONFIRMED stocks are marked "watch only".
+- **Order of analysis:** exchange filings first. Anything unfinished at 9:00 joins the list when its analysis completes.
+- **Price reference:** the previous close, stored separately from the live-news reference.
+- **Opening gap:** compare the gap at 9:15 with the stock's normal opening gaps. If it is Extended under section 7, wait for a fresh setup.
+- The watchlist is not a signal. Every check in section 9 still applies after 9:15.
+
+**Why 23:55:** NSE's announcements feed appears to clear at midnight. At 1:18 on 30 December 2026 it held one item, published at 0:11. The 23:55 run saves the day's filings first. Filings published between that run and midnight can still be missed.
+
 ### Timestamps
 
 Store these separately, in IST:
@@ -264,7 +284,8 @@ Resolve before the official test run:
 3. Whether the NSE index, surveillance and price band files download from the server.
 4. Terms of each media publisher on automated and LLM use. Disable any that prohibit it.
 5. Which free API or library supplies company revenue and profit: accuracy, Nifty 500 coverage and terms of use.
-6. Provider for DeepSeek V4.1 Flash: JSON schema support, response time, data terms, and monthly cost at real news volume.
+6. Whether NSE's feed still holds the full day's filings at 23:55, and whether it really clears at midnight every day.
+7. Provider for DeepSeek V4.1 Flash: JSON schema support, response time, data terms, and monthly cost at real news volume.
 
 ## 14. Build order
 
