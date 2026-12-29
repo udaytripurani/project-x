@@ -42,7 +42,7 @@ Pre-market and live news use the same pipeline. The build starts with a thin end
 | Upstox News API | Headline, summary, link; publisher not named | 2 min |
 | Media RSS already in stockpro | Early reports and context | 2 min |
 
-Disabled: NSE JSON endpoint, all BSE sources, Moneycontrol, Financial Express, NDTV Profit, ThePrint (returns no valid feed).
+Disabled: NSE JSON endpoint, all BSE sources, Moneycontrol, Financial Express, NDTV Profit, Business Standard (blocks a client that identifies itself honestly), ThePrint (returns no valid feed).
 
 **Accepted risk:** NSE's website terms prohibit automated collection, and NSE is the only broad source of company filings. If its feed fails or is blocked, almost no news can become CONFIRMED. The engine must then alert, keep building watchlists, and send no signals based on unconfirmed news. It must not try to get around a block.
 
@@ -61,6 +61,10 @@ Copy only the news collector, source list and data models from `udaytripurani/st
 | Fetch time is taken once per source | Record it per item when first seen |
 | Sources run once, in sequence | Run continuously and in parallel, with separate timeouts |
 | Full text is limited to 3 articles per source | Fetch it for every mapped candidate the publisher permits |
+
+Media and regulator items are matched on the headline only, because article bodies name many unrelated companies. Lists such as "4 stocks to buy" and market commentary are stored but create no event. NSE's full company list is used to recognise companies outside Nifty 500, so "Cyient DLM" is not read as "Cyient".
+
+NSE corporate action and insider trading feeds, and SEBI's feed, do not give reliable publish times. Their items are stored but cannot signal by themselves.
 
 Short aliases such as "titan", "bel" and "jio" can match the wrong company. Ambiguous matches need a second identifying term.
 
@@ -211,6 +215,7 @@ Levels scale with Nifty's 20-day average daily range (ADR). The multiples are pr
 ### Timing
 
 - News is valid for 2 hours from ingestion. Overnight news counts from 9:15.
+- News already more than 2 hours old when first seen is stale and cannot signal. Aggregators often resurface articles that are days old. The exception is news published after the previous session's close, which counts as overnight news.
 - Official confirmation restarts the window only if it adds new facts. Extension is still measured from before the first report.
 - No new signals after 14:30. Open signals close in the log at 15:15.
 - Session times are dated configuration, because NSE changed them during 2026.
