@@ -245,7 +245,7 @@ class Analyser:
 def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:
     """Best event per stock, confirmed stocks first, and why the others were left out."""
     rows = store.db.execute(
-        "SELECT a.*, e.symbol, e.first_published_at, (SELECT link FROM event_items x JOIN items i ON i.id=x.item_id"
+        "SELECT a.*, e.symbol, e.first_published_at, e.first_seen_at, (SELECT link FROM event_items x JOIN items i ON i.id=x.item_id"
         " WHERE x.event_id=e.id ORDER BY official DESC, published_at LIMIT 1) AS link"
         " FROM analyses a JOIN events e ON e.id=a.event_id WHERE e.first_published_at>=? ORDER BY nqs DESC",
         (since.isoformat(timespec="seconds"),),

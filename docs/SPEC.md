@@ -156,6 +156,8 @@ Upstox is the only market data source, using its read-only Analytics Token. Expe
 - Live monitoring starts only once news qualifies or enters the watchlist.
 - Prices before that point come from 1-minute candles, so pre-news prices are accurate only to the minute.
 - Collect price, volume, traded value, VWAP, spread and depth, plus Nifty and sector indices.
+- Refresh 1-minute candles every minute and quotes every 10 seconds, for at most 25 stocks. This stays inside Upstox's limit of 2,000 calls per 30 minutes without needing a websocket.
+- Use only finished candles, so a replay of a past session cannot see the future.
 - Relative volume compares with the same time of day in past sessions.
 - Buying/selling imbalance is left out of v1 because the data is too thin to support it.
 
@@ -184,6 +186,8 @@ Record the price just before publication, at publication, at ingestion and when 
 | Early | Some movement, may still be developing | 80th to 95th percentile |
 | Extended | Large move already made | Above the 95th percentile |
 | Exhausted | Momentum fading or reversing | Extended, then below VWAP or making lower lows |
+
+The state uses three measures: the move since the news, the last 30 minutes, and distance from VWAP. The highest percentile decides. Exhausted applies only when the move since the news was itself Extended. The 1, 5 and 15-minute percentiles are logged but do not decide the state.
 
 Calibration:
 

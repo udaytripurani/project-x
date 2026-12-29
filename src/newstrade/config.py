@@ -14,7 +14,7 @@ LLM_REQUEST_CAP_USD = 0.004
 LLM_DAILY_CALL_LIMIT = 400
 LLM_DAILY_CAP_USD = 0.50
 
-UPSTOX_URL = "https://api.upstox.com/v2"
+UPSTOX_URL = "https://api.upstox.com"
 
 # Only for comparing a foreign-currency order with company size, so a rough rate is enough.
 USD_INR = 90.0
@@ -48,3 +48,12 @@ def secret(name: str) -> str:
     if not value:
         raise SystemExit(f"{name} is missing. Add it to .env (see .env.example).")
     return value
+
+# Market reaction and price extension
+HISTORY_DAYS = 95  # calendar days of 1-minute candles, about 60 sessions
+MIN_SESSIONS = 20  # with fewer, use other stocks in the sector
+VOLUME_SESSIONS = 20
+EARLY_PERCENTILE = 80.0
+EXTENDED_PERCENTILE = 95.0
+MAX_MONITORED = 25  # keeps candle and quote polling inside Upstox's 2,000 calls per 30 minutes
+QUOTE_SECONDS = 10

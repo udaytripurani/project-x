@@ -10,12 +10,12 @@ import statistics
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
 
-from newstrade import config, upstox
+from newstrade import config, monitor, upstox
 from newstrade.analysis import Analyser, watchlist
 from newstrade.feeds import IST, USER_AGENT, FetchResult, fetch
 from newstrade.sources import SOURCES, Source
@@ -178,13 +178,31 @@ def premarket(store: Store, universe: Universe, limit: int, collect: bool) -> st
     return text
 
 
+def replay(store: Store, universe: Universe, symbol: str, news: datetime, day: date) -> str:
+    if symbol not in universe.stocks:
+        raise SystemExit(f"{symbol} is not in the Nifty 500 list")
+    opening = datetime(day.year, day.month, day.day, 9, 15, tzinfo=IST)
+    times = [opening + timedelta(minutes=m) for m in (5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 300, 360)]
+    lines = [f"{symbol}, news at {news:%d %b %H:%M}, session of {day:%d %b}", "       " + monitor.HEADER]
+    for when, r in monitor.Watcher(store, universe).replay(symbol, news, times):
+        lines.append(f"{when:%H:%M}  " + (monitor.describe(symbol, r) if r else "no data"))
+        if r:
+            lines.append("       percentiles: " + " ".join(f"{k}={v:.0f}" for k, v in r.percentiles.items()))
+    return "\n".join(lines)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="newstrade", description=__doc__)
-    parser.add_argument("command", choices=("run", "once", "report", "financials", "premarket"))
+    parser.add_argument("command", choices=("run", "once", "report", "financials", "premarket", "monitor", "replay"))
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--limit", type=int, default=100, help="most events to send to the LLM in one run")
     parser.add_argument("--no-collect", action="store_true", help="premarket: use the news already stored")
+    parser.add_argument("--symbol", help="replay: NSE symbol")
+    parser.add_argument("--news", type=datetime.fromisoformat, help="replay: news time, such as 2026-12-26T17:00")
+    parser.add_argument("--day", type=date.fromisoformat, help="replay: session to replay, such as 2026-12-28")
     args = parser.parse_args()
+    if args.command == "replay" and not (args.symbol and args.news and args.day):
+        parser.error("replay needs --symbol, --news and --day")
     config.load_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -204,6 +222,13 @@ def main() -> int:
             return 0
         if args.command == "premarket":
             print(premarket(store, universe, args.limit, not args.no_collect))
+            return 0
+        if args.command == "monitor":
+            since = upstox.previous_close(datetime.now(IST), trading_holidays())
+            monitor.run(store, universe, since, stop)
+            return 0
+        if args.command == "replay":
+            print(replay(store, universe, args.symbol.upper(), args.news.replace(tzinfo=IST), args.day))
             return 0
         Collector(store, universe).run(stop, once=args.command == "once")
         return 0

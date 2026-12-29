@@ -3,7 +3,8 @@
 News-to-trade signal engine for Nifty 500 stocks. It produces signals only and never places orders.
 
 - Design: [docs/SPEC.md](docs/SPEC.md)
-- Built so far: the news collector and news analysis (steps 1 and 2 of the build order)
+- Built so far: the news collector and news analysis (steps 1 and 2 of the build order), plus price
+  extension and the market reaction score (step 3)
 
 ## Setup
 
@@ -35,6 +36,16 @@ Copy `.env.example` to `.env` and add the Architect Inference and Upstox keys fi
 
 The list is a watchlist, not a set of trade signals. LLM limits are in `src/newstrade/config.py`.
 Every prompt and reply is stored in the `llm_calls` table.
+
+## Market reaction
+
+```bash
+.venv/bin/newstrade monitor   # follow the watchlist until 15:30; start after `premarket`
+.venv/bin/newstrade replay --symbol OLECTRA --news 2026-12-26T17:00 --day 2026-12-28
+```
+
+`replay` shows what the engine would have said at points in a past session. Neither command
+produces trade signals yet.
 
 ### Scheduled runs on macOS
 

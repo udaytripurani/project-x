@@ -49,7 +49,7 @@ def news_articles(universe: Universe) -> list[dict]:
     articles: dict[str, dict] = {}
     for i in range(0, len(isins), NEWS_BATCH):
         keys = ",".join(f"NSE_EQ|{isin}" for isin in isins[i : i + NEWS_BATCH])
-        data = get("/news", {"category": "instrument_keys", "instrument_keys": keys})["data"]
+        data = get("/v2/news", {"category": "instrument_keys", "instrument_keys": keys})["data"]
         for rows in (data or {}).values():
             for row in rows:
                 articles[row["article_link"]] = row
@@ -96,7 +96,7 @@ def pick_financials(statements: dict[str, dict]) -> Financials | None:
 def fetch_financials(isin: str) -> Financials | None:
     statements = {
         basis: get(
-            f"/fundamentals/{isin}/income-statement", {"type": basis, "time_period": "yearly", "fs": "true"}
+            f"/v2/fundamentals/{isin}/income-statement", {"type": basis, "time_period": "yearly", "fs": "true"}
         ).get("data")
         or {}
         for basis in ("consolidated", "standalone")
@@ -107,7 +107,7 @@ def fetch_financials(isin: str) -> Financials | None:
 def nse_holidays() -> set[date]:
     return {
         date.fromisoformat(row["date"])
-        for row in get("/market/holidays")["data"]
+        for row in get("/v2/market/holidays")["data"]
         if "NSE" in row["closed_exchanges"]
     }
 
