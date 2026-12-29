@@ -283,5 +283,5 @@ def test_one_failing_source_does_not_stop_others(store, universe, monkeypatch):
 
 def test_excluded_sources_stay_out():
     urls = " ".join(s.url for s in SOURCES)
-    for blocked in ("bseindia", "nseindia.com/api", "moneycontrol", "financialexpress", "ndtvprofit", "business-standard", "theprint"):
+    for blocked in ("api.bseindia", "nseindia.com/api", "BseIndiaAPI", "moneycontrol", "financialexpress", "ndtvprofit", "business-standard", "theprint"):
         assert blocked not in urls

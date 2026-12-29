@@ -42,13 +42,16 @@ Pre-market and live news use the same pipeline. The build starts with a thin end
 | Source | Use | Poll interval in market hours |
 |---|---|---|
 | NSE RSS feeds | Main source of confirmed filings | 60 s |
+| BSE announcements RSS | Second source of confirmed filings, often a few minutes earlier | 60 s |
 | SEBI and RBI RSS | Confirmation for regulatory events naming a company | 2 min |
 | Upstox News API | Headline, summary, link; publisher not named | 2 min |
 | Media RSS already in stockpro | Early reports and context | 2 min |
 
-Disabled: NSE JSON endpoint, all BSE sources, Moneycontrol, Financial Express, NDTV Profit, Business Standard (blocks a client that identifies itself honestly), ThePrint (returns no valid feed).
+Disabled: NSE and BSE JSON endpoints, all other BSE feeds, Moneycontrol, Financial Express, NDTV Profit, Business Standard (blocks a client that identifies itself honestly), ThePrint (returns no valid feed).
 
-**Accepted risk:** NSE's website terms prohibit automated collection, and NSE is the only broad source of company filings. If its feed fails or is blocked, almost no news can become CONFIRMED. The engine must then alert, keep building watchlists, and send no signals based on unconfirmed news. It must not try to get around a block.
+**Two exchanges, one event:** a company usually sends the same letter to both. Copies are joined by comparing the text of the attachments, and the earliest publish time counts, whichever exchange it came from. If the letters cannot be compared, a second signal is still blocked for news on the same stock published within 30 minutes of news that already gave one. BSE codes are matched to stocks by ISIN, using Upstox's daily BSE instrument list. Mutual fund prices in BSE's feed are ignored.
+
+**Accepted risk:** the terms of both exchanges restrict automated collection, and they are the only broad sources of company filings. BSE's published terms ask for written consent; ask for it. If both feeds fail or are blocked, almost no news can become CONFIRMED. The engine must then alert, keep building watchlists, and send no signals based on unconfirmed news. It must not try to get around a block.
 
 ### Reusing stockpro
 

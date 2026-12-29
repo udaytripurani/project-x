@@ -1,6 +1,6 @@
 """News source registry. Adapted from stockpro.news_sources.
 
-Left out on purpose (docs/SPEC.md section 3): NSE's JSON endpoint, all BSE sources, and
+Left out on purpose (docs/SPEC.md section 3): the exchanges' JSON endpoints, and
 publishers that block automated clients (Moneycontrol, Financial Express, NDTV Profit,
 Business Standard) or return no valid feed (ThePrint).
 """
@@ -18,7 +18,7 @@ class Source:
     publisher: str
     url: str
     official: bool = False
-    # Exchange filings: the title is only the company name and the news is in the body.
+    # Exchange filings: the title is only the company name and the news is in the body or attachment.
     exchange_filing: bool = False
     # False when a feed's publish times cannot be trusted. Such items can never signal.
     reliable_times: bool = True
@@ -41,6 +41,15 @@ def _nse(name: str, file: str, reliable_times: bool = True) -> Source:
 SOURCES: tuple[Source, ...] = (
     Source("upstox_news", "Upstox", "https://api.upstox.com/v2/news", kind="upstox"),
     _nse("nse_announcements", "Online_announcements.xml"),
+    # Companies often file here a few minutes before NSE.
+    Source(
+        "bse_announcements",
+        "BSE",
+        "https://www.bseindia.com/data/xml/announcements.xml",
+        official=True,
+        exchange_filing=True,
+        poll_seconds=60,
+    ),
     # These two show 12-hour clock times without AM/PM in places.
     _nse("nse_corporate_actions", "Corporate_action.xml", reliable_times=False),
     _nse("nse_insider_trading", "Insider_Trading.xml", reliable_times=False),

@@ -22,10 +22,11 @@ from newstrade.universe import Universe
 
 IST = ZoneInfo("Asia/Kolkata")
 USER_AGENT = "news-client/1.0"
-MAX_FEED_BYTES = 10_000_000
+MAX_FEED_BYTES = 30_000_000  # BSE's feed grows through the day
 CLOCK_TOLERANCE = timedelta(minutes=5)
 
 _TRACKING = {"fbclid", "gclid", "ocid", "cmpid"}
+_BSE_FUND = re.compile(r"9\d{6}")  # BSE codes of mutual fund plans, which post thousands of prices a day
 _DATE_FORMATS = ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M")
 
 
@@ -114,7 +115,10 @@ def parse_feed(content: bytes, source: Source, universe: Universe, seen_at: date
     root = ElementTree.fromstring(content.lstrip())
     items: dict[str, Item] = {}
     for node in root.iter("item"):
-        title = clean_text(node.findtext("title") or "")
+        bse_code = (node.findtext("scripcode") or "").strip()
+        if _BSE_FUND.fullmatch(bse_code):
+            continue
+        title = clean_text(node.findtext("title") or "").removesuffix(f"({bse_code})").strip()
         if not title:
             continue
         publisher = clean_text(node.findtext("source") or "") or source.publisher
@@ -126,7 +130,7 @@ def parse_feed(content: bytes, source: Source, universe: Universe, seen_at: date
         if published and published > seen_at + CLOCK_TOLERANCE:
             published = None  # a future time is wrong, whatever the cause
         symbols = (
-            universe.match_filing(title, link)
+            universe.match_filing(title, link, bse_code)
             if source.exchange_filing
             else universe.match_headline(title)  # bodies mention too many other companies
         )

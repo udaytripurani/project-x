@@ -87,12 +87,14 @@ def list_text(store: Store, since: datetime) -> str:
 
 
 def check_quiet(store: Store, now: datetime, alerts: Alerts) -> None:
-    """NSE filings arrive all through market hours, so an hour without one means a fault."""
+    """Filings arrive all through market hours, so an hour without one means a fault."""
     if minute_of(now) < 60:
         return
-    last = store.db.execute("SELECT MAX(first_seen_at) FROM items WHERE source='nse_announcements'").fetchone()[0]
-    if last is None or now - datetime.fromisoformat(last) > QUIET_AFTER:
-        alerts.problem("quiet", "no NSE announcement for over an hour")
+    for exchange in ("NSE", "BSE"):
+        source = f"{exchange.lower()}_announcements"
+        last = store.db.execute("SELECT MAX(first_seen_at) FROM items WHERE source=?", (source,)).fetchone()[0]
+        if last is None or now - datetime.fromisoformat(last) > QUIET_AFTER:
+            alerts.problem(f"quiet:{exchange}", f"no {exchange} announcement for over an hour")
 
 
 def run(path: Path, universe: Universe, since: datetime, stop: threading.Event) -> None:

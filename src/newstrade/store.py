@@ -162,9 +162,9 @@ class Store:
         ).fetchall()
         match = None
         for row in rows:
-            # Two filings by one company are separate events even when their wording is
-            # identical, since many use the same standard sentence.
-            if item.exchange_filing and self._has_filing(row["id"]):
+            # Two filings by one company on one exchange are separate events even when their
+            # wording is identical, since many use the same standard sentence.
+            if item.exchange_filing and self._has_filing(row["id"], item.publisher):
                 continue
             if same_event(row["text"], text, company):
                 match = row
@@ -204,12 +204,34 @@ class Store:
             )
         self.db.execute("INSERT OR IGNORE INTO event_items VALUES (?,?)", (event_id, item.id))
 
-    def _has_filing(self, event_id: int) -> bool:
+    def merge(self, keep: int, drop: int) -> None:
+        """Move everything known about one event into another."""
+        a, b = (self.db.execute("SELECT * FROM events WHERE id=?", (i,)).fetchone() for i in (keep, drop))
+        dated = [e for e in (a, b) if e["first_published_at"]]
+        first = min(dated, key=lambda e: datetime.fromisoformat(e["first_published_at"]), default=a)
+        with self.db:
+            self.db.execute("UPDATE OR IGNORE event_items SET event_id=? WHERE event_id=?", (keep, drop))
+            self.db.execute("DELETE FROM event_items WHERE event_id=?", (drop,))
+            self.db.execute(
+                "UPDATE events SET first_published_at=?, first_published_source=?, first_seen_at=?, updated_at=?,"
+                " has_official=? WHERE id=?",
+                (
+                    first["first_published_at"],
+                    first["first_published_source"],
+                    min(a["first_seen_at"], b["first_seen_at"]),
+                    max(a["updated_at"], b["updated_at"]),
+                    a["has_official"] or b["has_official"],
+                    keep,
+                ),
+            )
+            self.db.execute("DELETE FROM events WHERE id=?", (drop,))
+
+    def _has_filing(self, event_id: int, exchange: str) -> bool:
         return (
             self.db.execute(
                 "SELECT 1 FROM event_items JOIN items ON items.id=item_id"
-                " WHERE event_id=? AND exchange_filing=1 LIMIT 1",
-                (event_id,),
+                " WHERE event_id=? AND exchange_filing=1 AND publisher=? LIMIT 1",
+                (event_id, exchange),
             ).fetchone()
             is not None
         )

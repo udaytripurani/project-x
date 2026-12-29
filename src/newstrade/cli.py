@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import gzip
 import json
 import logging
 import signal
@@ -20,12 +22,39 @@ from newstrade.feeds import IST, USER_AGENT
 from newstrade.signals import run_id
 from newstrade.sources import SOURCES
 from newstrade.store import Store
-from newstrade.universe import ALL_EQUITIES_URL, NIFTY500_URL, Universe
+from newstrade.universe import ALL_EQUITIES_URL, BSE_CODES_URL, NIFTY500_URL, Universe
 
 log = logging.getLogger("newstrade")
 
 
 def load_universe(data_dir: Path) -> Universe:
+    universe = load_companies(data_dir)
+    universe.add_bse_codes(load_bse_codes(data_dir / "bse_codes.csv"))
+    return universe
+
+
+def load_bse_codes(path: Path) -> dict[str, str]:
+    """BSE code to ISIN, refreshed daily. Without it, BSE filings are matched on company name."""
+    today = datetime.now(IST).date()
+    if not path.exists() or datetime.fromtimestamp(path.stat().st_mtime, IST).date() != today:
+        try:
+            resp = requests.get(BSE_CODES_URL, headers={"User-Agent": USER_AGENT}, timeout=(5, 30))
+            resp.raise_for_status()
+            rows = json.loads(gzip.decompress(resp.content))
+            codes = {str(r["exchange_token"]): r["isin"] for r in rows if r.get("segment") == "BSE_EQ" and r.get("isin")}
+            if len(codes) < 2000:
+                raise ValueError(f"only {len(codes)} BSE codes")
+            with path.open("w", newline="") as f:
+                csv.writer(f).writerows(codes.items())
+        except (requests.RequestException, ValueError, KeyError, OSError) as exc:
+            log.warning("could not refresh BSE codes: %s", type(exc).__name__)
+    if not path.exists():
+        return {}
+    with path.open(newline="") as f:
+        return dict(csv.reader(f))
+
+
+def load_companies(data_dir: Path) -> Universe:
     """Load NSE's company lists, downloading them at most once a day."""
     data_dir.mkdir(parents=True, exist_ok=True)
     urls = {"nifty500.csv": NIFTY500_URL, "all_equities.csv": ALL_EQUITIES_URL}
@@ -80,6 +109,7 @@ def report(store: Store) -> str:
         "SELECT COUNT(*), COALESCE(SUM(has_official),0) FROM events"
     ).fetchone()
     lines.append(f"\nevents: {events}, with an official source: {official}")
+    lines.append(exchange_race(store))
     lines.append("Delay counts only items that appeared while polling was running.")
     monitor.Watcher.create_tables(store)
     checks, ready, worst = store.db.execute(
@@ -90,6 +120,27 @@ def report(store: Store) -> str:
     else:
         lines.append("\nUpstox prices: delay not measured yet; it needs a live session.")
     return "\n".join(lines)
+
+
+def exchange_race(store: Store) -> str:
+    """Which exchange published first, for filings we hold from both."""
+    rows = store.db.execute(
+        "SELECT MIN(CASE WHEN publisher='NSE' THEN published_at END) AS nse,"
+        " MIN(CASE WHEN publisher='BSE' THEN published_at END) AS bse"
+        " FROM event_items JOIN items ON items.id=item_id WHERE exchange_filing=1 GROUP BY event_id"
+    ).fetchall()
+    leads = [
+        (datetime.fromisoformat(r["nse"]) - datetime.fromisoformat(r["bse"])).total_seconds() / 60
+        for r in rows
+        if r["nse"] and r["bse"]
+    ]
+    if not leads:
+        return "\nNo filing seen on both exchanges yet."
+    first = sum(x > 0 for x in leads)
+    return (
+        f"\nFilings on both exchanges: {len(leads)}. BSE first {first}, NSE first {sum(x < 0 for x in leads)}."
+        f" Median BSE lead {statistics.median(leads):+.1f} min."
+    )
 
 
 def trading_holidays() -> set[date]:

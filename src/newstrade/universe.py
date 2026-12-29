@@ -10,6 +10,7 @@ from pathlib import Path
 
 NIFTY500_URL = "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
 ALL_EQUITIES_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+BSE_CODES_URL = "https://assets.upstox.com/market-quote/instruments/exchange/BSE.json.gz"
 
 # Extra names used in headlines. Ignored if the symbol is not in the loaded list.
 ALIASES: dict[str, tuple[str, ...]] = {
@@ -135,6 +136,7 @@ class Universe:
         """`other_companies` are names outside the universe. Matching them too stops
         "Cyient DLM" from being read as "Cyient"."""
         self.stocks = {s.symbol: s for s in stocks}
+        self.bse_codes: dict[str, str] = {}  # BSE code to symbol
         self._by_key = {company_key(s.name): s.symbol for s in self.stocks.values()}
 
         # Phrase to symbol, or None for a known name that must not count.
@@ -186,6 +188,11 @@ class Universe:
             raise ValueError(f"{all_equities} has only {len(others)} companies; expected about 2,000")
         return cls(stocks, others)
 
+    def add_bse_codes(self, isins: dict[str, str]) -> None:
+        """Link BSE codes to our stocks. Both exchanges use the same ISIN for a share."""
+        by_isin = {s.isin: s.symbol for s in self.stocks.values()}
+        self.bse_codes = {code: by_isin[isin] for code, isin in isins.items() if isin in by_isin}
+
     def match_headline(self, text: str) -> list[str]:
         """Symbols a headline is about, in order. Empty for lists and market commentary."""
         text = text.replace("\u2019", "'")
@@ -202,12 +209,14 @@ class Universe:
                 found.append(symbol)
         return found if len(found) <= MAX_COMPANIES_PER_HEADLINE else []
 
-    def match_filing(self, company: str, link: str) -> list[str]:
+    def match_filing(self, company: str, link: str, bse_code: str = "") -> list[str]:
         """Symbol of the company that made an exchange filing.
 
         NSE puts a symbol at the start of the attachment name, but it can be an old one,
         so the company name is tried first.
         """
+        if bse_code in self.bse_codes:
+            return [self.bse_codes[bse_code]]
         company = re.sub(r"\s+-\s+Ex-Date:.*$", "", company, flags=re.I)
         symbol = self._by_key.get(company_key(company))
         if symbol is None:

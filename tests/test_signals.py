@@ -389,3 +389,17 @@ def test_overnight_filing_on_an_older_report_opens_the_window_only_with_a_new_fa
     filing = report("", "Order received", 1) | {"first_seen_at": "2026-12-29T20:00:00+05:30"}
     assert window(*times, [old, filing], "Rs. 800 crore") == (0, False)
     assert window(*times, [old, filing])[1] is True
+
+
+def test_unjoined_copy_of_the_same_news_cannot_signal_again(world):
+    t, row, sent, *_ = world
+    for i, when in ((1, "2026-12-29T20:00:00+05:30"), (2, "2026-12-29T20:08:00+05:30"), (3, "2026-12-29T21:30:00+05:30")):
+        t.db.execute(
+            "INSERT INTO events VALUES (?,'TITAN','','',?,'',?,?,1)", (i, when, when, when)
+        )
+    t.consider(row, reaction(price=101.3), AT)
+    t.db.execute("UPDATE signals SET status='stopped'")
+    copy = row | {"event_id": 2, "first_published_at": "2026-12-29T20:08:00+05:30"}
+    assert "about the same time" in t._blocked_by_history(copy, TODAY)
+    later = row | {"event_id": 3, "first_published_at": "2026-12-29T21:30:00+05:30"}
+    assert t._blocked_by_history(later, TODAY) == ""

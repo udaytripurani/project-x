@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS analyses (
 """
 FINANCIALS_REFRESH = timedelta(days=30)
 MAX_REPORTS_PER_EVENT = 5
+COPY_WINDOW = timedelta(hours=2)  # how far apart the exchanges may publish one filing
+VAGUE_CHARS = 40  # a filing described in less than this says nothing by itself
 MAX_FAILURES_PER_DAY = 3  # stop paying for an event the LLM cannot handle
 # News since a time: first reported after it, or first reported earlier but officially confirmed after it.
 RECENT = (
@@ -115,10 +117,68 @@ class Analyser:
             found.append({"event": event, "items": items})
         return found
 
+    def join_copies(self, since: datetime) -> int:
+        """Join events whose filings are the same letter, such as one sent to both exchanges."""
+        filed: dict[str, list[dict]] = {}
+        for c in self.candidates(since):
+            if any(i["exchange_filing"] for i in c["items"]):
+                filed.setdefault(c["event"]["symbol"], []).append(c)
+        joined = 0
+        for group in filed.values():
+            group.sort(key=lambda c: c["event"]["id"])
+            kept: list[dict] = []
+            for c in group:
+                original = next((k for k in kept if self._is_copy(k, c)), None)
+                if original is None:
+                    kept.append(c)
+                    continue
+                keep, drop = original["event"]["id"], c["event"]["id"]
+                old = self.db.execute("SELECT input_hash FROM analyses WHERE event_id=?", (keep,)).fetchone()
+                current = old and old["input_hash"] == self._digest(original["items"])
+                self.store.merge(keep, drop)
+                original["items"] = [*original["items"], *c["items"]]
+                if current:  # a copy adds no facts, so the analysis still stands
+                    with self.db:
+                        self.db.execute(
+                            "UPDATE analyses SET input_hash=? WHERE event_id=?", (self._digest(original["items"]), keep)
+                        )
+                joined += 1
+        return joined
+
+    def _is_copy(self, a: dict, b: dict) -> bool:
+        # An event that was already analysed may have given a signal, so it is never removed.
+        if self.db.execute("SELECT 1 FROM analyses WHERE event_id=?", (b["event"]["id"],)).fetchone():
+            return False
+        if all(not i["exchange_filing"] for i in b["items"]) or any(not i["official"] for i in b["items"]):
+            return False
+        times = [datetime.fromisoformat(e["event"]["first_published_at"]) for e in (a, b)]
+        if abs(times[0] - times[1]) > COPY_WINDOW:
+            return False
+        ours, theirs = ([i for i in e["items"] if i["exchange_filing"]] for e in (a, b))
+        return any(
+            filings.same_document(self._filing_text(x)[0], self._filing_text(y)[0], x["publisher"] == y["publisher"])
+            for x in ours
+            for y in theirs
+        )
+
+    def _vague_and_routine(self, items) -> bool:
+        """BSE often describes a filing as "Please find attached". Then the letter itself is checked."""
+        return all(
+            i["exchange_filing"] and len(i["body"]) < VAGUE_CHARS and filings.is_routine(self._filing_text(i)[0][:1500])
+            for i in items
+        )
+
+    @staticmethod
+    def _digest(items) -> str:
+        parts = [llm.PROMPT_VERSION, config.LLM_MODEL, *sorted(i["id"] for i in items)]
+        return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
     def _filing_text(self, item) -> tuple[str, str]:
         row = self.db.execute("SELECT text, problem FROM filing_texts WHERE item_id=?", (item["id"],)).fetchone()
         if row and row["text"]:
             return row["text"], ""
+        if row and "HTTP" not in row["problem"] and "could not be read" not in row["problem"]:
+            return "", row["problem"]  # a scan stays a scan
         text, problem = filings.fetch_text(item["link"])
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO filing_texts VALUES (?,?,?)", (item["id"], text, problem))
@@ -169,18 +229,20 @@ class Analyser:
         return max(0, min(config.LLM_DAILY_CALL_LIMIT - calls, by_cost))
 
     def analyse(self, since: datetime, now: datetime, api_key: str, limit: int) -> dict[str, int]:
-        counts = {"events": 0, "analysed": 0, "unchanged": 0, "failed": 0, "waiting": 0, "no_funds": 0, "gave_up": 0}
+        self.join_copies(since)
+        counts = {"events": 0, "analysed": 0, "unchanged": 0, "failed": 0, "waiting": 0, "no_funds": 0, "gave_up": 0, "routine": 0}
         jobs = []
         room = min(limit, self.budget_left(now))
         for c in self.candidates(since):
             counts["events"] += 1
             event, items = c["event"], c["items"]
-            digest = hashlib.sha256(
-                "|".join([llm.PROMPT_VERSION, config.LLM_MODEL, *sorted(i["id"] for i in items)]).encode()
-            ).hexdigest()
+            digest = self._digest(items)
             done = self.db.execute("SELECT input_hash FROM analyses WHERE event_id=?", (event["id"],)).fetchone()
             if done and done["input_hash"] == digest:
                 counts["unchanged"] += 1
+                continue
+            if self._vague_and_routine(items):
+                counts["routine"] += 1
                 continue
             failures = self.db.execute(
                 "SELECT COUNT(*) FROM llm_calls WHERE event_id=? AND error!='' AND called_at>=?",

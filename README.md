@@ -63,6 +63,6 @@ that way runs on waking. Without Telegram keys it prints the messages instead.
 Signals are in the `signals` table. Every setup found is in `decisions`, with the reasons it was
 rejected. Changing a rule, prompt or setting starts a new rules version with its own results.
 
-Before running it for long periods, read each publisher's terms. NSE's website terms prohibit
+Before running it for long periods, read each publisher's terms. The terms of NSE and BSE restrict
 automated collection; see the accepted risk in section 3 of the spec. To drop a source, remove
 it from `src/newstrade/sources.py`.

@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 """
 UNFINISHED = ("waiting", "open")
+SAME_NEWS = timedelta(minutes=30)
 
 
 def clock(minute: int) -> str:
@@ -148,7 +149,8 @@ class Trader:
 
     def _blocked_by_history(self, row: dict, today: date) -> str:
         earlier = self.db.execute(
-            "SELECT event_id, symbol, status, sent_at FROM signals WHERE kind='signal' AND (event_id=? OR symbol=?)",
+            "SELECT event_id, signals.symbol, status, sent_at, first_published_at FROM signals"
+            " LEFT JOIN events ON events.id=event_id WHERE kind='signal' AND (event_id=? OR signals.symbol=?)",
             (row["event_id"], row["symbol"]),
         ).fetchall()
         same = [r for r in earlier if r["event_id"] == row["event_id"]]
@@ -156,6 +158,16 @@ class Trader:
             return "this news has already given a signal"
         if any(r["status"] in UNFINISHED and r["sent_at"].startswith(str(today)) for r in earlier):
             return "a signal on this stock is still open"
+        # Usually the other exchange's copy of one filing, when the letters could not be compared.
+        published = datetime.fromisoformat(row["first_published_at"])
+        if any(
+            r["event_id"] != row["event_id"]
+            and r["status"] != "unfilled"
+            and r["first_published_at"]
+            and abs(datetime.fromisoformat(r["first_published_at"]) - published) <= SAME_NEWS
+            for r in earlier
+        ):
+            return "news published at about the same time has already given a signal"
         return ""
 
     def consider(self, row: dict, reaction: Reaction, now: datetime) -> None:
