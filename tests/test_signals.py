@@ -265,7 +265,7 @@ def world(monkeypatch):
     published = "2026-12-29T20:00:00+05:30"
     row = {
         "event_id": 1, "symbol": "TITAN", "status": "CONFIRMED", "sentiment": "positive", "nqs": 80, "window_start": 0,
-        "stale": False, "facts": json.dumps({"novelty": "new"}), "summary": "Wins an order", "link": "https://x/1",
+        "stale": False, "score": json.dumps({"parts": {"newness": 20}}), "summary": "Wins an order", "link": "https://x/1",
         "first_published_at": published, "first_seen_at": published,
     }  # fmt: skip
     # The clock used for sending must fall inside the replayed session.
@@ -373,3 +373,19 @@ def test_same_problem_is_reported_once():
     messenger.problem("a", "x")
     messenger.problem("b", "y")
     assert len(sent) == 2
+
+
+def test_our_own_duplicate_check_blocks_a_signal(world):
+    """The LLM may call it new while our records show the same category and amount before."""
+    t, row, sent, *_ = world
+    t.consider(row | {"score": json.dumps({"parts": {"newness": 0}})}, reaction(price=101.3), AT)
+    assert sent == []
+    assert "repeats" in t.db.execute("SELECT reasons FROM decisions").fetchone()[0]
+
+
+def test_overnight_filing_on_an_older_report_opens_the_window_only_with_a_new_fact():
+    times = ("2026-12-28T11:00", "2026-12-28T11:05")
+    old = report("", "Titan may win order", 0) | {"first_seen_at": "2026-12-28T11:05:00+05:30"}
+    filing = report("", "Order received", 1) | {"first_seen_at": "2026-12-29T20:00:00+05:30"}
+    assert window(*times, [old, filing], "Rs. 800 crore") == (0, False)
+    assert window(*times, [old, filing])[1] is True

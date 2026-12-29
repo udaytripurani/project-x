@@ -1,6 +1,10 @@
 # News-to-trade signal engine: v1 specification
 
-Status: draft for review, 30 December 2026. No code exists yet.
+Status: 30 December 2026. Steps 1 to 4 of section 14 are built. Not yet built:
+
+- Fetching full article text from publishers (section 3). Articles are judged on headline and summary until each publisher's terms are read.
+- Dated session times (section 9). The hours are fixed at 9:15 to 15:30 in the code.
+- The cloud server (section 12).
 
 Items marked **(provisional)** are starting values chosen without outcome data. Keep them in configuration, not in code.
 

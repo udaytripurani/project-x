@@ -60,13 +60,14 @@ def news_window(event: dict, items: list, facts: dict, since: datetime, today: d
 
     # Official confirmation restarts the window only when it brings a fact not reported before.
     official = [datetime.fromisoformat(i["first_seen_at"]) for i in items if i["official"]]
-    if official and min(official).date() == today:
+    if official and min(official) >= since:
         confirmed = min(official)
         earlier = [i for i in items if datetime.fromisoformat(i["first_seen_at"]) < confirmed]
         known = _plain(" ".join(f"{i['title']} {i['body']}" for i in earlier))
         added = [f for f in (facts["main_amount_quote"], facts["counterparty"]) if f and _plain(f) not in known]
         if earlier and added:
-            return max(start, minute_of(confirmed)), False
+            during_session = confirmed.date() == today and minute_of(confirmed) >= 0
+            return max(start, minute_of(confirmed)) if during_session else start, False
     return start, stale
 
 
@@ -122,7 +123,7 @@ class Trader:
             market=self.market(now, today),
             window_start=row["window_start"],
             arrived_stale=row["stale"],
-            repeated=json.loads(row["facts"])["novelty"] == "repeat",
+            repeated=json.loads(row["score"])["parts"]["newness"] == 0,  # by the LLM or our own records
             quote=quote,
             quote_age=0.0,
             trade_age=age,
@@ -364,7 +365,7 @@ def replay_setups(watcher: Watcher, symbol: str, published: datetime, day: date)
     seen = 0 if overnight else minute_of(published)
     row = {
         "symbol": symbol, "status": "CONFIRMED", "sentiment": "positive", "nqs": 80, "window_start": seen,
-        "stale": published < since, "facts": '{"novelty": "new"}',
+        "stale": published < since, "score": '{"parts": {"newness": 20}}',
     }  # fmt: skip
     ref = watcher.reference(symbol, published, day)
     full = watcher.prices.session(key, day)

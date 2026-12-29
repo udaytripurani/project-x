@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS quotes (
 );
 """
 PEERS = 6
+PRE_OPEN = -15  # 9:00
 SETTLE_SECONDS = 3  # wait for the last candle to be published
 
 
@@ -112,15 +113,15 @@ class Watcher:
             self.history(key, today), move(NIFTY), move(sector_key(stock)),
         )  # fmt: skip
 
-    def missed_move(self, symbol: str, published: datetime, seen: datetime) -> dict[str, float | None]:
-        """Prices at publication and ingestion, to separate old moves from ones we were late for."""
-        key, day = stock_key(self.universe.stocks[symbol]), published.date()
+    def missed_move(self, symbol: str, published: datetime, seen: datetime, analysed: datetime) -> dict[str, float | None]:
+        """Prices at publication, ingestion and first analysis, to separate old moves from ones we were late for."""
+        key = stock_key(self.universe.stocks[symbol])
 
         def price_at(when: datetime) -> float | None:
-            done = self.prices.session(key, day, minute_of(when) + 1) if when.date() == day else []
+            done = self.prices.session(key, when.date(), minute_of(when) + 1)
             return done[-1].close if done else None
 
-        return {"at_publication": price_at(published), "at_ingestion": price_at(seen)}
+        return {"at_publication": price_at(published), "at_ingestion": price_at(seen), "at_analysis": price_at(analysed)}
 
     def replay(self, symbol: str, published: datetime, times: list[datetime]) -> list[tuple[datetime, Reaction | None]]:
         """Measure a past session as it would have looked at each time."""
@@ -133,7 +134,8 @@ class Watcher:
 
     def record(self, row: dict, reaction: Reaction, now: datetime) -> None:
         published = datetime.fromisoformat(row["first_published_at"])
-        detail = asdict(reaction) | self.missed_move(row["symbol"], published, datetime.fromisoformat(row["first_seen_at"]))
+        seen, analysed = (datetime.fromisoformat(row[k]) for k in ("first_seen_at", "analysed_at"))
+        detail = asdict(reaction) | self.missed_move(row["symbol"], published, seen, analysed)
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO reactions VALUES (?,?,?,?,?,?,?)",
@@ -185,7 +187,7 @@ def run(
             _measure_all(watcher, rows, now, trader, alerts)
             if each_minute:
                 each_minute(now)
-        if minute_of(now) >= 0:
+        if minute_of(now) >= PRE_OPEN:  # pre-open prices are kept for information only
             _record_quotes(watcher, rows, recent)
         now = datetime.now(IST)
         past = (now.second + now.microsecond / 1e6 - SETTLE_SECONDS) % 60

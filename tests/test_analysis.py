@@ -337,3 +337,11 @@ def test_limits_stop_calls(store, universe, analyser, monkeypatch):
     assert analyser.analyse(SINCE, NOW, "k", 0)["waiting"] == 1
     monkeypatch.setattr(config, "LLM_DAILY_CAP_USD", 0.0)
     assert analyser.budget_left(NOW) == 0
+
+
+def test_old_report_confirmed_after_the_close_is_picked_up(store, universe, analyser):
+    add(store, universe, MINT, "Olectra Greentech bags order for 700 buses", when="28-Dec-2026 11:00:00")
+    assert analyser.candidates(SINCE) == []
+    add(store, universe, NSE, "Olectra Greentech Limited", "bags order for 700 buses", link="https://x/2")
+    found = analyser.candidates(SINCE)
+    assert len(found) == 1 and len(found[0]["items"]) == 2

@@ -79,7 +79,8 @@ def list_text(store: Store, since: datetime) -> str:
     lines = ["Watchlist (not trade signals)"]
     for r in ranked[:15]:
         label = "confirmed" if r["status"] == "CONFIRMED" else "unconfirmed, watch only"
-        lines.append(f"\n{r['symbol']}: {r['nqs']} ({label})\n{r['summary']}")
+        when = datetime.fromisoformat(r["first_published_at"])
+        lines.append(f"\n{r['symbol']}: {r['nqs']} ({label})\n{r['summary']}\nNews {when:%d %b %H:%M}  {r['link']}")
     if not ranked:
         lines.append("No stocks qualified.")
     return "\n".join(lines)

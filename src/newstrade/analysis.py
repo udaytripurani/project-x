@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS analyses (
 FINANCIALS_REFRESH = timedelta(days=30)
 MAX_REPORTS_PER_EVENT = 5
 MAX_FAILURES_PER_DAY = 3  # stop paying for an event the LLM cannot handle
+# News since a time: first reported after it, or first reported earlier but officially confirmed after it.
+RECENT = (
+    "(e.first_published_at>=:since OR EXISTS (SELECT 1 FROM event_items x JOIN items i ON i.id=x.item_id"
+    " WHERE x.event_id=e.id AND i.official=1 AND i.published_at>=:since))"
+)
 # Feeds whose items are routine disclosures rather than catalysts.
 SKIPPED_SOURCES = ("nse_insider_trading", "nse_shareholding", "nse_corporate_actions", "nse_board_meetings")
 
@@ -90,10 +95,10 @@ class Analyser:
     # Events
 
     def candidates(self, since: datetime) -> list[dict]:
-        """Events first published after `since`, filings first, without routine ones."""
+        """Events reported or confirmed after `since`, filings first, without routine ones."""
         rows = self.db.execute(
-            "SELECT * FROM events WHERE first_published_at>=? ORDER BY has_official DESC, first_published_at DESC",
-            (since.isoformat(timespec="seconds"),),
+            f"SELECT e.* FROM events e WHERE {RECENT} ORDER BY has_official DESC, first_published_at DESC",
+            {"since": since.isoformat(timespec="seconds")},
         ).fetchall()
         found = []
         for event in rows:
@@ -241,10 +246,13 @@ class Analyser:
             (now - datetime.fromisoformat(event["first_published_at"])).days,
             self._repeated(event, facts, amount),
         )
+        # A later report updates the analysis but not the time we first had one.
+        first = self.db.execute("SELECT analysed_at FROM analyses WHERE event_id=?", (event["id"],)).fetchone()
+        analysed_at = first["analysed_at"] if first else datetime.now(IST).isoformat()
         self.db.execute(
             "INSERT OR REPLACE INTO analyses VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                event["id"], digest, datetime.now(IST).isoformat(), status, scoring.CONFIDENCE.get(status, "low"),
+                event["id"], digest, analysed_at, status, scoring.CONFIDENCE.get(status, "low"),
                 facts["sentiment"], facts["category"], facts["about_company"], facts["summary"], score.total,
                 json.dumps(facts), json.dumps(asdict(score)), json.dumps(flags + quote_flags + score.flags),
             ),
@@ -256,8 +264,8 @@ def qualifying(store: Store, since: datetime) -> tuple[list[dict], dict[str, int
     rows = store.db.execute(
         "SELECT a.*, e.symbol, e.first_published_at, e.first_seen_at, (SELECT link FROM event_items x JOIN items i ON i.id=x.item_id"
         " WHERE x.event_id=e.id ORDER BY official DESC, published_at LIMIT 1) AS link"
-        " FROM analyses a JOIN events e ON e.id=a.event_id WHERE e.first_published_at>=? ORDER BY nqs DESC",
-        (since.isoformat(timespec="seconds"),),
+        f" FROM analyses a JOIN events e ON e.id=a.event_id WHERE {RECENT} ORDER BY nqs DESC",
+        {"since": since.isoformat(timespec="seconds")},
     ).fetchall()
     # Bad news about a stock overrides good news about it.
     negative = {
