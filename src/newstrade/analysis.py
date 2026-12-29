@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS analyses (
 """
 FINANCIALS_REFRESH = timedelta(days=30)
 MAX_REPORTS_PER_EVENT = 5
+MAX_FAILURES_PER_DAY = 3  # stop paying for an event the LLM cannot handle
 # Feeds whose items are routine disclosures rather than catalysts.
 SKIPPED_SOURCES = ("nse_insider_trading", "nse_shareholding", "nse_corporate_actions", "nse_board_meetings")
 
@@ -163,7 +164,7 @@ class Analyser:
         return max(0, min(config.LLM_DAILY_CALL_LIMIT - calls, by_cost))
 
     def analyse(self, since: datetime, now: datetime, api_key: str, limit: int) -> dict[str, int]:
-        counts = {"events": 0, "analysed": 0, "unchanged": 0, "failed": 0, "waiting": 0}
+        counts = {"events": 0, "analysed": 0, "unchanged": 0, "failed": 0, "waiting": 0, "no_funds": 0, "gave_up": 0}
         jobs = []
         room = min(limit, self.budget_left(now))
         for c in self.candidates(since):
@@ -175,6 +176,13 @@ class Analyser:
             done = self.db.execute("SELECT input_hash FROM analyses WHERE event_id=?", (event["id"],)).fetchone()
             if done and done["input_hash"] == digest:
                 counts["unchanged"] += 1
+                continue
+            failures = self.db.execute(
+                "SELECT COUNT(*) FROM llm_calls WHERE event_id=? AND error!='' AND called_at>=?",
+                (event["id"], now.date().isoformat()),
+            ).fetchone()[0]
+            if failures >= MAX_FAILURES_PER_DAY:
+                counts["gave_up"] += 1
                 continue
             if len(jobs) >= room:
                 counts["waiting"] += 1
@@ -217,6 +225,7 @@ class Analyser:
                     self._save(event, items, digest, source, flags, reply.data, now)
                     counts["analysed"] += 1
         if out_of_funds.is_set():
+            counts["no_funds"] = 1
             log.error("the LLM account has no balance left; add funds, then run this again")
         return counts
 
@@ -242,8 +251,8 @@ class Analyser:
         )  # fmt: skip
 
 
-def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:
-    """Best event per stock, confirmed stocks first, and why the others were left out."""
+def qualifying(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:
+    """Every event worth watching, best first, and why the others were left out."""
     rows = store.db.execute(
         "SELECT a.*, e.symbol, e.first_published_at, e.first_seen_at, (SELECT link FROM event_items x JOIN items i ON i.id=x.item_id"
         " WHERE x.event_id=e.id ORDER BY official DESC, published_at LIMIT 1) AS link"
@@ -256,7 +265,7 @@ def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]
         for r in rows
         if r["about_company"] and r["sentiment"] == "negative" and r["status"] in scoring.CONFIDENCE
     }
-    best: dict[str, dict] = {}
+    kept: list[dict] = []
     left_out: dict[str, int] = {}
     for r in rows:
         reason = ""
@@ -273,8 +282,14 @@ def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]
         if reason:
             left_out[reason] = left_out.get(reason, 0) + 1
             continue
-        kept = best.get(r["symbol"])
-        if kept is None or (kept["status"] != "CONFIRMED" and r["status"] == "CONFIRMED"):
-            best[r["symbol"]] = dict(r)
-    ranked = sorted(best.values(), key=lambda r: (r["status"] != "CONFIRMED", -r["nqs"]))
-    return ranked, left_out
+        kept.append(dict(r))
+    return sorted(kept, key=lambda r: (r["status"] != "CONFIRMED", -r["nqs"])), left_out
+
+
+def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:
+    """Best event per stock, confirmed stocks first, and why the others were left out."""
+    rows, left_out = qualifying(store, since)
+    best: dict[str, dict] = {}
+    for r in rows:
+        best.setdefault(r["symbol"], r)
+    return list(best.values()), left_out

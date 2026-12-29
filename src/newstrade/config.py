@@ -57,3 +57,42 @@ EARLY_PERCENTILE = 80.0
 EXTENDED_PERCENTILE = 95.0
 MAX_MONITORED = 25  # keeps candle and quote polling inside Upstox's 2,000 calls per 30 minutes
 QUOTE_SECONDS = 10
+
+# Signal rules (docs/SPEC.md sections 8 to 10). Changing any of these starts a new test run.
+MIN_NQS = 60
+MIN_MRS = 60
+MIN_BLEND = 70
+WEAK_MARKET_ADR = 0.5
+SHARP_FALL_ADR = 1.25
+WEAK_MARKET_MIN_MRS = 70
+SHARP_FALL_MIN_MRS = 80
+MAX_SPREAD_PCT = 0.15
+MIN_TRADED_VALUE_CRORE = 10.0
+MIN_STOP_PCT = 0.4
+MAX_STOP_PCT = 1.5
+TARGET_R = 2.0
+NEWS_VALID_MINUTES = 120
+LAST_SIGNAL_MINUTE = 315  # 14:30
+CLOSE_OUT_MINUTE = 360  # 15:15
+ENTRY_EXPIRY_MINUTES = 10
+RUNAWAY_R = 0.25
+MAX_ENTRY_DISTANCE_ADR = 0.15  # how far above the setup's trigger level an entry may be
+STALE_QUOTE_SECONDS = 60
+STALE_TRADE_SECONDS = 180
+
+# Setups
+RANGE_MINUTES = 10
+RANGE_MAX_ADR = 0.25
+RAISED_VOLUME = 1.5
+PULLBACK_MIN, PULLBACK_MAX = 0.30, 0.60
+PULLBACK_MIN_MOVE_ADR = 0.4
+RECLAIM_MINUTES_BELOW = 5
+MOMENTUM_MINUTES = 10
+MOMENTUM_MIN_RVOL = 3.0
+STOP_BUFFER_ADR = 0.02
+
+# Paper results
+COST_PCT = 0.10  # brokerage and taxes for a round trip, as a share of price
+DEFAULT_SPREAD_PCT = 0.10  # when the live spread was not known
+BASELINE_MIN_RVOL = 2.0
+TEST_SIGNALS = 100

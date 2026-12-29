@@ -8,22 +8,21 @@ import logging
 import signal
 import statistics
 import threading
-import time
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
 
-from newstrade import config, monitor, upstox
+from newstrade import alerts, config, live, monitor, trader, upstox
 from newstrade.analysis import Analyser, watchlist
-from newstrade.feeds import IST, USER_AGENT, FetchResult, fetch
-from newstrade.sources import SOURCES, Source
+from newstrade.collector import Collector
+from newstrade.feeds import IST, USER_AGENT
+from newstrade.signals import run_id
+from newstrade.sources import SOURCES
 from newstrade.store import Store
 from newstrade.universe import ALL_EQUITIES_URL, NIFTY500_URL, Universe
 
 log = logging.getLogger("newstrade")
-FAILURES_BEFORE_WARNING = 3
 
 
 def load_universe(data_dir: Path) -> Universe:
@@ -53,54 +52,6 @@ def load_universe(data_dir: Path) -> Universe:
     finally:
         for path in downloaded:
             path.unlink(missing_ok=True)
-
-
-class Collector:
-    def __init__(self, store: Store, universe: Universe, sources: tuple[Source, ...] = SOURCES):
-        self.store, self.universe, self.sources = store, universe, sources
-        self.failures = dict.fromkeys((s.name for s in sources), 0)
-
-    def handle(self, result: FetchResult) -> None:
-        name = result.source.name
-        new = self.store.save(result, self.universe)
-        if result.status == "failed":
-            self.failures[name] += 1
-            level = logging.WARNING if self.failures[name] == FAILURES_BEFORE_WARNING else logging.INFO
-            log.log(level, "%s failed (%d in a row): %s", name, self.failures[name], result.error)
-            return
-        if self.failures[name] >= FAILURES_BEFORE_WARNING:
-            log.warning("%s recovered", name)
-        self.failures[name] = 0
-        if new:
-            mapped = sum(bool(i.symbols) for i in new)
-            log.info("%s: %d new, %d on Nifty 500 stocks", name, len(new), mapped)
-
-    def run(self, stop: threading.Event, once: bool = False) -> None:
-        """Poll each source on its own schedule. Only this thread touches the database."""
-        due = {s: 0.0 for s in self.sources}
-        started: dict[Source, float] = {}
-        running: dict[Future[FetchResult], Source] = {}
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            while not stop.is_set():
-                now = time.monotonic()
-                for source in [s for s, t in due.items() if t <= now]:
-                    del due[source]
-                    etag, modified = self.store.feed_state(source.name)
-                    running[pool.submit(fetch, source, self.universe, etag, modified)] = source
-                    started[source] = now
-                if not running and once:
-                    return
-                if running:
-                    done, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
-                else:
-                    stop.wait(1)
-                    done = set()
-                for future in done:
-                    source = running.pop(future)
-                    self.handle(future.result())
-                    # Rescheduled only after finishing, so polls of one source never overlap.
-                    if not once:
-                        due[source] = started.pop(source) + source.poll_seconds
 
 
 def report(store: Store) -> str:
@@ -188,24 +139,35 @@ def replay(store: Store, universe: Universe, symbol: str, news: datetime, day: d
         lines.append(f"{when:%H:%M}  " + (monitor.describe(symbol, r) if r else "no data"))
         if r:
             lines.append("       percentiles: " + " ".join(f"{k}={v:.0f}" for k, v in r.percentiles.items()))
+    lines += ["\nSetups, assuming confirmed news with a score of 80 and an acceptable spread:"]
+    lines += trader.replay_setups(monitor.Watcher(store, universe), symbol, news, day)
     return "\n".join(lines)
+
+
+COMMANDS = (
+    "run", "once", "report", "financials", "premarket", "monitor", "replay", "live", "results", "telegram",
+)  # fmt: skip
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="newstrade", description=__doc__)
-    parser.add_argument("command", choices=("run", "once", "report", "financials", "premarket", "monitor", "replay"))
+    parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--limit", type=int, default=100, help="most events to send to the LLM in one run")
     parser.add_argument("--no-collect", action="store_true", help="premarket: use the news already stored")
     parser.add_argument("--symbol", help="replay: NSE symbol")
     parser.add_argument("--news", type=datetime.fromisoformat, help="replay: news time, such as 2026-12-26T17:00")
     parser.add_argument("--day", type=date.fromisoformat, help="replay: session to replay, such as 2026-12-28")
+    parser.add_argument("--run", help="results: rules version to report; default is the current one")
     args = parser.parse_args()
     if args.command == "replay" and not (args.symbol and args.news and args.day):
         parser.error("replay needs --symbol, --news and --day")
     config.load_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
+    if args.command == "telegram":
+        print(alerts.setup())
+        return 0
     store = Store(args.data_dir / "newstrade.sqlite")
     try:
         if args.command == "report":
@@ -226,6 +188,19 @@ def main() -> int:
         if args.command == "monitor":
             since = upstox.previous_close(datetime.now(IST), trading_holidays())
             monitor.run(store, universe, since, stop)
+            return 0
+        if args.command == "results":
+            now = datetime.now(IST)
+            since = upstox.previous_close(now, trading_holidays())
+            trader.Trader(store, monitor.Watcher(store, universe), since, None, alerts.Alerts()).settle_earlier(now.date())
+            print(trader.results(store, args.run or run_id()))
+            return 0
+        if args.command == "live":
+            now, holidays = datetime.now(IST), trading_holidays()
+            if now.weekday() >= 5 or now.date() in holidays or now >= now.replace(hour=15, minute=30):
+                print("The market is closed for today. Start this on a trading day, ideally at 8:00.")
+                return 0
+            live.run(args.data_dir / "newstrade.sqlite", universe, upstox.previous_close(now, holidays), stop)
             return 0
         if args.command == "replay":
             print(replay(store, universe, args.symbol.upper(), args.news.replace(tzinfo=IST), args.day))

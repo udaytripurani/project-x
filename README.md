@@ -3,8 +3,7 @@
 News-to-trade signal engine for Nifty 500 stocks. It produces signals only and never places orders.
 
 - Design: [docs/SPEC.md](docs/SPEC.md)
-- Built so far: the news collector and news analysis (steps 1 and 2 of the build order), plus price
-  extension and the market reaction score (step 3)
+- Built so far: steps 1 to 4 of the build order. Next is a live shakedown (step 5)
 
 ## Setup
 
@@ -44,8 +43,23 @@ Every prompt and reply is stored in the `llm_calls` table.
 .venv/bin/newstrade replay --symbol OLECTRA --news 2026-12-26T17:00 --day 2026-12-28
 ```
 
-`replay` shows what the engine would have said at points in a past session. Neither command
-produces trade signals yet.
+`monitor` only watches. `replay` shows what the engine would have said in a past session, including
+any setups, assuming the news was confirmed and scored 80.
+
+## Live signals
+
+```bash
+.venv/bin/newstrade telegram   # finds your chat ID; once it is in .env, sends a test message
+.venv/bin/newstrade live       # start about 8:00 on a trading day; stops itself after 15:30
+.venv/bin/newstrade results    # results so far against the baseline
+```
+
+`live` collects, analyses, sends the watchlist at 9:00, watches from 9:15 and sends signals to
+Telegram. It replaces `run`, `premarket` and `monitor`, so do not run those beside it. Without
+Telegram keys it prints the messages instead. It stops when the terminal closes or the Mac sleeps.
+
+Signals are in the `signals` table. Every setup found is in `decisions`, with the reasons it was
+rejected. Changing a rule, prompt or setting starts a new rules version with its own results.
 
 ### Scheduled runs on macOS
 

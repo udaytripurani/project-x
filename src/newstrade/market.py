@@ -63,6 +63,7 @@ class Day:
     high: float
     low: float
     close: float
+    volume: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ def daily(key: str, before: date) -> list[Day]:
     """Daily candles before a date, oldest first."""
     first, last = before - timedelta(days=60), before - timedelta(days=1)
     rows = _candles(f"/v3/historical-candle/{quote(key)}/days/1/{last}/{first}")
-    days = [Day(date.fromisoformat(r[0][:10]), r[2], r[3], r[4]) for r in rows]
+    days = [Day(date.fromisoformat(r[0][:10]), r[2], r[3], r[4], r[5]) for r in rows]
     return sorted((d for d in days if d.day < before), key=lambda d: d.day)
 
 

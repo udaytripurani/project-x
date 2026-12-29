@@ -207,6 +207,14 @@ Extended stocks stay monitored. They can signal only after a new pullback, conso
 | VWAP reclaim | At least 5 minutes below VWAP, then two 1-minute closes above it on raised volume | Below the recent low |
 | Immediate momentum | Fresh state only, within 10 minutes of ingestion, high relative volume | Below the last 5-minute low |
 
+Values in use, all provisional and all in `config.py`:
+
+- Tight range: at most 0.25 × ADR from high to low. Raised volume: at least 1.5 times the average of the pattern's own candles.
+- Pullback: the news move must be at least 0.4 × ADR. Only the first turn after the dip counts.
+- Immediate momentum: relative volume of at least 3 and a close above the last 5 candles.
+- Entry at most 0.15 × ADR above the level that was broken. Stops sit 0.02 × ADR below the low shown above.
+- Setups are checked on finished 1-minute candles only.
+
 Monitoring starts at 9:15. There is no fixed waiting period, but the earliest possible consolidation breakout is about 9:25.
 
 ## 9. Signal decision
@@ -237,7 +245,7 @@ Levels scale with Nifty's 20-day average daily range (ADR). The multiples are pr
 | Condition | Definition | Effect |
 |---|---|---|
 | Normal | Neither condition below | Standard rules |
-| Weak | Nifty down at least 0.5 × ADR and below VWAP | MRS must be at least 70, and the stock must be stronger than Nifty and its sector |
+| Weak | Nifty down at least 0.5 × ADR and below its average price today (an index has no volume, so no VWAP) | MRS must be at least 70, and the stock must be stronger than Nifty and its sector |
 | Sharp fall | Nifty down at least 1.25 × ADR | Blocked, unless MRS is at least 80 and the stock is up on the day and above VWAP |
 
 ### Timing
@@ -253,6 +261,7 @@ Levels scale with Nifty's 20-day average daily range (ADR). The multiples are pr
 - **Entry:** the setup's trigger price.
 - **Target:** entry plus twice the distance from entry to stop (2R).
 - **Expiry:** 10 minutes after sending, or earlier if price runs past entry by more than 0.25R.
+- **Per stock:** no new signal while an earlier one on the same stock is still open.
 - **Limit:** one signal per news event. The first valid setup wins and the rest are logged. A second is allowed only if the first expired unfilled.
 
 The Telegram message shows stock, setup, entry, stop, target, expiry, NQS, MRS, extension state, expected slippage, signal time, a one-line reason and the news link.
@@ -267,12 +276,16 @@ The automatic log is the official record. Manual paper trades are a second check
 
 - A signal fills if price reaches entry before expiry.
 - If one candle touches both stop and target, count the stop.
-- Deduct brokerage, taxes and slippage. Slippage is at least half the live spread.
+- Ignore the minute in which the signal was sent, and a target touched in the entry minute.
+- If price opens below the stop, exit at that opening price.
+- After 15:30, work out the day's results again from complete candles.
+- Deduct brokerage, taxes and slippage. Slippage is at least half the live spread. Provisional cost for a round trip: 0.10% plus the spread at signal time (0.10% if unknown).
 
-**Baseline:** for each confirmed news event with relative volume of at least 2, buy at the next 1-minute close, with a stop at the last 10-minute low and a 2R target (provisional). Apply the same costs.
+**Baseline:** for each confirmed news event with relative volume of at least 2, buy at the next 1-minute close, with a stop at the last 10-minute low and a 2R target (provisional). Apply the same costs, the 2-hour window, the 14:30 limit and the 0.4–1.5% stop limits.
 
 **Verdict at 100 filled signals in total:** continue only if the average net result per signal is clearly positive in R and better than the baseline.
 
+- Each signal stores a rules version, worked out from the rule files. `newstrade results` reports one version at a time.
 - Freeze rules, weights, thresholds, prompts and model during a run. Changing any of them starts a new run.
 - 100 signals across four setups is about 25 each, which is too few to judge a setup alone.
 

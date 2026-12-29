@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from newstrade import cli
+from newstrade import collector
 from newstrade.events import event_type, same_event
 from newstrade.feeds import IST, FetchResult, fetch, parse_feed, parse_time
 from newstrade.sources import SOURCES, Source
@@ -275,8 +275,8 @@ def test_one_failing_source_does_not_stop_others(store, universe, monkeypatch):
         items = parse_feed(rss(("Titan Company Ltd", "x", "https://x/1", "")), source, universe, NOW)
         return FetchResult(source, NOW, "ok", 200, items)
 
-    monkeypatch.setattr(cli, "fetch", fake)
-    cli.Collector(store, universe, (MEDIA, NSE)).run(threading.Event(), once=True)
+    monkeypatch.setattr(collector, "fetch", fake)
+    collector.Collector(store, universe, (MEDIA, NSE)).run(threading.Event(), once=True)
     assert store.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
     assert store.db.execute("SELECT COUNT(*) FROM polls").fetchone()[0] == 2
 

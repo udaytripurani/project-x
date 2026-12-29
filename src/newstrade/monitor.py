@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
-import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import requests
 
@@ -19,6 +20,10 @@ from newstrade.market import NIFTY, SESSION_MINUTES, Prices, minute_of, sector_k
 from newstrade.reaction import Normal, Reaction, Reference, average_range, index_move, measure
 from newstrade.store import Store
 from newstrade.universe import Universe
+
+if TYPE_CHECKING:
+    from newstrade.alerts import Alerts
+    from newstrade.trader import Trader
 
 log = logging.getLogger("newstrade")
 
@@ -33,6 +38,7 @@ CREATE TABLE IF NOT EXISTS quotes (
 );
 """
 PEERS = 6
+SETTLE_SECONDS = 3  # wait for the last candle to be published
 
 
 class Watcher:
@@ -150,48 +156,67 @@ def describe(symbol: str, r: Reaction) -> str:
 HEADER = f"{'STOCK':<12}{'MRS':>4}  {'REACTION':<17}{'STATE':<10}{'PRICE':>10}{'MOVE':>8}{'VOLUME':>7}{'VS NIFTY':>9}"
 
 
-def run(store: Store, universe: Universe, since: datetime, stop: threading.Event) -> None:
-    """Follow the watchlist until 15:30. Re-reads it every minute, so new news is picked up."""
-    watcher = Watcher(store, universe)
+def run(
+    store: Store,
+    universe: Universe,
+    since: datetime,
+    stop: threading.Event,
+    watcher: Watcher | None = None,
+    trader: Trader | None = None,
+    alerts: Alerts | None = None,
+    each_minute: Callable[[datetime], None] | None = None,
+) -> None:
+    """Follow the watchlist until 15:30, just after each minute ends. Signals only if given a trader."""
+    watcher = watcher or Watcher(store, universe)
     recent: dict[str, deque] = {}
-    next_minute = 0.0
+    done = None
     rows: list[dict] = []
     while not stop.is_set():
         now = datetime.now(IST)
         if minute_of(now) >= SESSION_MINUTES:
             log.info("market closed")
             return
-        started = time.monotonic()
-        if started >= next_minute:
-            next_minute = started + 60
-            ranked, _ = watchlist(store, since)
+        if (now.hour, now.minute) != done and (done is None or now.second >= SETTLE_SECONDS):
+            done = (now.hour, now.minute)
+            ranked = trader.rows(now) if trader else watchlist(store, since)[0]
             rows = ranked[: config.MAX_MONITORED]
             if len(ranked) > len(rows):
                 log.warning("watching the first %d of %d stocks", len(rows), len(ranked))
-            _measure_all(watcher, rows, now)
+            _measure_all(watcher, rows, now, trader, alerts)
+            if each_minute:
+                each_minute(now)
         if minute_of(now) >= 0:
             _record_quotes(watcher, rows, recent)
-        stop.wait(max(0.0, config.QUOTE_SECONDS - (time.monotonic() - started)))
+        now = datetime.now(IST)
+        past = (now.second + now.microsecond / 1e6 - SETTLE_SECONDS) % 60
+        stop.wait(min(config.QUOTE_SECONDS, 60 - past))
 
 
-def _measure_all(watcher: Watcher, rows: list[dict], now: datetime) -> None:
-    today = now.date()
+def _measure_all(
+    watcher: Watcher, rows: list[dict], now: datetime, trader: Trader | None = None, alerts: Alerts | None = None
+) -> None:
+    today, live = now.date(), minute_of(now) > 0
     stocks = [watcher.universe.stocks[r["symbol"]] for r in rows]
-    keys = {stock_key(s) for s in stocks} | {sector_key(s) for s in stocks} | {NIFTY}
+    following = {stock_key(watcher.universe.stocks[s]) for s in trader.open_symbols(today)} if trader else set()
+    keys = {stock_key(s) for s in stocks} | {sector_key(s) for s in stocks} | {NIFTY} | following
     failed = set()
     for key in sorted(keys):
         try:
+            if live:
+                watcher.prices.load_today(key)
             watcher.days(key, today)
             if key.startswith("NSE_EQ"):
                 watcher.history(key, today)
-            if minute_of(now) > 0:
-                watcher.prices.load_today(key)
         except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
             failed.add(key)
             log.warning("prices for %s failed: %s", key, type(exc).__name__)
-    if minute_of(now) <= 0:
+    if alerts and (NIFTY in failed or len(failed) > len(keys) / 2):
+        alerts.problem("prices", f"prices are failing for {len(failed)} of {len(keys)} instruments")
+    if not live:
         log.info("ready: %d stocks, waiting for 9:15", len(rows))
         return
+    if trader:
+        trader.settle_day(today, minute_of(now))
     print(f"\n{now:%H:%M}\n{HEADER}")
     for row, stock in zip(rows, stocks):
         if stock_key(stock) in failed:
@@ -199,12 +224,14 @@ def _measure_all(watcher: Watcher, rows: list[dict], now: datetime) -> None:
             continue
         try:
             reaction = watcher.measure(stock.symbol, datetime.fromisoformat(row["first_published_at"]), now)
-        except (requests.RequestException, KeyError, ValueError) as exc:
-            log.warning("measuring %s failed: %s", stock.symbol, type(exc).__name__)
-            continue
-        if reaction:
+            if reaction is None:
+                continue
             watcher.record(row, reaction, now)
             print(describe(stock.symbol, reaction))
+            if trader and not failed & {NIFTY, sector_key(stock)}:
+                trader.consider(row, reaction, now)
+        except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+            log.warning("measuring %s failed: %s: %s", stock.symbol, type(exc).__name__, exc)
 
 
 def _record_quotes(watcher: Watcher, rows: list[dict], recent: dict[str, deque]) -> None:
