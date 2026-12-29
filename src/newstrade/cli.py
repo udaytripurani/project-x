@@ -1,19 +1,22 @@
-"""Command line: collect news continuously, once, or report on what was collected."""
+"""Command line: collect news, analyse it and print the pre-market list."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import signal
 import statistics
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import requests
 
+from newstrade import config, upstox
+from newstrade.analysis import Analyser, watchlist
 from newstrade.feeds import IST, USER_AGENT, FetchResult, fetch
 from newstrade.sources import SOURCES, Source
 from newstrade.store import Store
@@ -130,11 +133,59 @@ def report(store: Store) -> str:
     return "\n".join(lines)
 
 
+def trading_holidays() -> set[date]:
+    try:
+        return upstox.nse_holidays()
+    except (requests.RequestException, RuntimeError, KeyError) as exc:
+        log.warning("could not load market holidays, assuming weekends only: %s", type(exc).__name__)
+        return set()
+
+
+def show_watchlist(store: Store, since: datetime) -> str:
+    ranked, left_out = watchlist(store, since)
+    lines = [f"\nNews since {since:%a %d %b %H:%M}. This is a watchlist, not a trade signal.\n"]
+    if not ranked:
+        lines.append("No stocks qualified.")
+    for r in ranked:
+        parts = json.loads(r["score"])["parts"]
+        label = "CONFIRMED " if r["status"] == "CONFIRMED" else "WATCH ONLY"
+        lines.append(f"{r['nqs']:>3}  {r['symbol']:<12}{label}  {r['summary']}")
+        lines.append(f"     {' '.join(f'{k}={v}' for k, v in parts.items())}  published {r['first_published_at'][5:16]}")
+        flags = json.loads(r["flags"])
+        if flags:
+            lines.append(f"     note: {'; '.join(flags)}")
+        lines.append(f"     {r['link']}")
+    if left_out:
+        lines.append("\nLeft out: " + ", ".join(f"{n} {why}" for why, n in sorted(left_out.items())))
+    return "\n".join(lines)
+
+
+def premarket(store: Store, universe: Universe, limit: int, collect: bool) -> str:
+    api_key = config.secret("ARCHITECT_API_KEY")
+    if collect:
+        Collector(store, universe).run(threading.Event(), once=True)
+    now = datetime.now(IST)
+    since = upstox.previous_close(now, trading_holidays())
+    analyser = Analyser(store, universe)
+    symbols = sorted({c["event"]["symbol"] for c in analyser.candidates(since)})
+    if symbols:
+        analyser.refresh_financials(now, symbols)
+    counts = analyser.analyse(since, now, api_key, limit)
+    log.info("analysis: %s", ", ".join(f"{v} {k}" for k, v in counts.items()))
+    text = show_watchlist(store, since)
+    if counts["waiting"] or counts["failed"]:
+        text += f"\nIncomplete: {counts['waiting']} events not analysed yet, {counts['failed']} failed."
+    return text
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="newstrade", description=__doc__)
-    parser.add_argument("command", choices=("run", "once", "report"))
+    parser.add_argument("command", choices=("run", "once", "report", "financials", "premarket"))
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--limit", type=int, default=100, help="most events to send to the LLM in one run")
+    parser.add_argument("--no-collect", action="store_true", help="premarket: use the news already stored")
     args = parser.parse_args()
+    config.load_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     store = Store(args.data_dir / "newstrade.sqlite")
@@ -146,6 +197,14 @@ def main() -> int:
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stop.set())
         universe = load_universe(args.data_dir)
+        if args.command == "financials":
+            checked, failed = Analyser(store, universe).refresh_financials(datetime.now(IST))
+            total, have = store.db.execute("SELECT COUNT(*), COUNT(revenue) FROM financials").fetchone()
+            print(f"checked {checked}, failed {failed}; revenue on record for {have} of {total} stocks")
+            return 0
+        if args.command == "premarket":
+            print(premarket(store, universe, args.limit, not args.no_collect))
+            return 0
         Collector(store, universe).run(stop, once=args.command == "once")
         return 0
     finally:

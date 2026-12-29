@@ -1,0 +1,280 @@
+"""Turn collected events into analysed, scored events."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import date, datetime, timedelta
+
+from newstrade import config, filings, llm, scoring, upstox
+from newstrade.feeds import IST
+from newstrade.store import Store
+from newstrade.universe import Universe
+
+log = logging.getLogger("newstrade")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS financials (
+    symbol TEXT PRIMARY KEY, period_end TEXT, basis TEXT, revenue REAL, profit REAL, fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS filing_texts (item_id TEXT PRIMARY KEY, text TEXT NOT NULL, problem TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, called_at TEXT NOT NULL, model TEXT NOT NULL,
+    supplier TEXT NOT NULL, prompt_version TEXT NOT NULL, prompt TEXT NOT NULL, reply TEXT NOT NULL,
+    error TEXT NOT NULL, cost_usd REAL NOT NULL, latency_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS analyses (
+    event_id INTEGER PRIMARY KEY REFERENCES events(id), input_hash TEXT NOT NULL, analysed_at TEXT NOT NULL,
+    status TEXT NOT NULL, confidence TEXT NOT NULL, sentiment TEXT NOT NULL, category TEXT NOT NULL,
+    about_company INTEGER NOT NULL, summary TEXT NOT NULL, nqs INTEGER NOT NULL, facts TEXT NOT NULL,
+    score TEXT NOT NULL, flags TEXT NOT NULL
+);
+"""
+FINANCIALS_REFRESH = timedelta(days=30)
+MAX_REPORTS_PER_EVENT = 5
+# Feeds whose items are routine disclosures rather than catalysts.
+SKIPPED_SOURCES = ("nse_insider_trading", "nse_shareholding", "nse_corporate_actions", "nse_board_meetings")
+
+
+class Analyser:
+    def __init__(self, store: Store, universe: Universe):
+        self.store, self.db, self.universe = store, store.db, universe
+        self.db.executescript(SCHEMA)
+
+    # Company financials
+
+    def refresh_financials(self, now: datetime, symbols: list[str] | None = None) -> tuple[int, int]:
+        """Update missing or old figures. Returns (stocks checked, stocks that failed)."""
+        cutoff = (now - FINANCIALS_REFRESH).isoformat()
+        fresh = {r[0] for r in self.db.execute("SELECT symbol FROM financials WHERE fetched_at>=?", (cutoff,))}
+        wanted = [s for s in (symbols or self.universe.stocks) if s not in fresh]
+        failed = 0
+
+        def one(symbol: str) -> tuple[str, upstox.Financials | None, str]:
+            try:
+                return symbol, upstox.fetch_financials(self.universe.stocks[symbol].isin), ""
+            except Exception as exc:  # noqa: BLE001 - one bad stock must not stop the rest
+                return symbol, None, f"{type(exc).__name__}: {str(exc)[:120]}"
+
+        with ThreadPoolExecutor(3) as pool:
+            for symbol, found, error in pool.map(one, wanted):
+                if error:
+                    failed += 1
+                    log.info("financials for %s failed: %s", symbol, error)
+                    continue
+                with self.db:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO financials VALUES (?,?,?,?,?,?)",
+                        (
+                            symbol,
+                            found.period_end.isoformat() if found else None,
+                            found.basis if found else None,
+                            found.revenue if found else None,
+                            found.profit if found else None,
+                            now.isoformat(),
+                        ),
+                    )
+        return len(wanted), failed
+
+    def _financials(self, symbol: str) -> upstox.Financials | None:
+        r = self.db.execute("SELECT * FROM financials WHERE symbol=?", (symbol,)).fetchone()
+        if r is None or r["revenue"] is None:
+            return None
+        return upstox.Financials(date.fromisoformat(r["period_end"]), r["basis"], r["revenue"], r["profit"])
+
+    # Events
+
+    def candidates(self, since: datetime) -> list[dict]:
+        """Events first published after `since`, filings first, without routine ones."""
+        rows = self.db.execute(
+            "SELECT * FROM events WHERE first_published_at>=? ORDER BY has_official DESC, first_published_at DESC",
+            (since.isoformat(timespec="seconds"),),
+        ).fetchall()
+        found = []
+        for event in rows:
+            items = self.db.execute(
+                "SELECT items.* FROM event_items JOIN items ON items.id=item_id WHERE event_id=?"
+                " ORDER BY official DESC, published_at",
+                (event["id"],),
+            ).fetchall()
+            if all(
+                i["source"] in SKIPPED_SOURCES or (i["exchange_filing"] and filings.is_routine(i["body"]))
+                for i in items
+            ):
+                continue
+            found.append({"event": event, "items": items})
+        return found
+
+    def _filing_text(self, item) -> tuple[str, str]:
+        row = self.db.execute("SELECT text, problem FROM filing_texts WHERE item_id=?", (item["id"],)).fetchone()
+        if row and row["text"]:
+            return row["text"], ""
+        text, problem = filings.fetch_text(item["link"])
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO filing_texts VALUES (?,?,?)", (item["id"], text, problem))
+        return text, problem
+
+    def _source_text(self, items) -> tuple[str, list[str]]:
+        blocks, flags = [], []
+        for item in items[:MAX_REPORTS_PER_EVENT]:
+            block = f"[{item['publisher']}, {item['published_at'] or 'time unknown'}] {item['title']}. {item['body'][:1500]}"
+            if item["exchange_filing"]:
+                text, problem = self._filing_text(item)
+                if problem:
+                    flags.append(problem)
+                else:
+                    block += f"\nFiling text: {text}"
+            blocks.append(block)
+        return "\n\n".join(blocks), flags
+
+    def _earlier(self, event) -> list[str]:
+        """What we already knew about this company in the 30 days before this event."""
+        start = datetime.fromisoformat(event["first_published_at"])
+        rows = self.db.execute(
+            "SELECT text, first_published_at FROM events WHERE symbol=? AND id!=? AND first_published_at<?"
+            " AND first_published_at>=? ORDER BY first_published_at DESC LIMIT 8",
+            (event["symbol"], event["id"], event["first_published_at"], (start - timedelta(days=30)).isoformat()),
+        )
+        return [f"{r['first_published_at'][:10]}: {r['text'][:160]}" for r in rows]
+
+    def _repeated(self, event, facts: dict, amount: float | None) -> bool:
+        """An earlier analysed event with the same category and amount."""
+        if amount is None:
+            return False
+        rows = self.db.execute(
+            "SELECT score FROM analyses JOIN events ON events.id=event_id"
+            " WHERE symbol=? AND events.id!=? AND category=? AND first_published_at<?",
+            (event["symbol"], event["id"], facts["category"], event["first_published_at"]),
+        )
+        earlier = (json.loads(r["score"])["amount_crore"] for r in rows)
+        return any(e is not None and abs(e - amount) <= 0.02 * amount for e in earlier)
+
+    def budget_left(self, now: datetime) -> int:
+        """LLM calls still allowed today by the call limit and the spending cap."""
+        calls, spent = self.db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE called_at>=?",
+            (now.date().isoformat(),),
+        ).fetchone()
+        by_cost = int((config.LLM_DAILY_CAP_USD - spent) / config.LLM_REQUEST_CAP_USD)
+        return max(0, min(config.LLM_DAILY_CALL_LIMIT - calls, by_cost))
+
+    def analyse(self, since: datetime, now: datetime, api_key: str, limit: int) -> dict[str, int]:
+        counts = {"events": 0, "analysed": 0, "unchanged": 0, "failed": 0, "waiting": 0}
+        jobs = []
+        room = min(limit, self.budget_left(now))
+        for c in self.candidates(since):
+            counts["events"] += 1
+            event, items = c["event"], c["items"]
+            digest = hashlib.sha256(
+                "|".join([llm.PROMPT_VERSION, config.LLM_MODEL, *sorted(i["id"] for i in items)]).encode()
+            ).hexdigest()
+            done = self.db.execute("SELECT input_hash FROM analyses WHERE event_id=?", (event["id"],)).fetchone()
+            if done and done["input_hash"] == digest:
+                counts["unchanged"] += 1
+                continue
+            if len(jobs) >= room:
+                counts["waiting"] += 1
+                continue
+            source, flags = self._source_text(items)
+            company = self.universe.stocks[event["symbol"]].name
+            prompt = llm.build_prompt(company, event["symbol"], source, self._earlier(event))
+            jobs.append((event, items, digest, source, flags, prompt))
+
+        out_of_funds = threading.Event()
+
+        def ask(job) -> llm.Reply | None:
+            if out_of_funds.is_set():
+                return None
+            reply = llm.extract(job[5], api_key)
+            if reply.error == llm.NO_FUNDS:
+                out_of_funds.set()
+                return None
+            return reply
+
+        with ThreadPoolExecutor(4) as pool:
+            replies = pool.map(ask, jobs)
+            for (event, items, digest, source, flags, prompt), reply in zip(jobs, replies):
+                if reply is None:
+                    counts["waiting"] += 1
+                    continue
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO llm_calls (event_id, called_at, model, supplier, prompt_version, prompt, reply,"
+                        " error, cost_usd, latency_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            event["id"], datetime.now(IST).isoformat(), config.LLM_MODEL, reply.supplier,
+                            llm.PROMPT_VERSION, prompt, reply.raw, reply.error, reply.cost_usd, reply.latency_ms,
+                        ),
+                    )  # fmt: skip
+                    if reply.data is None:
+                        counts["failed"] += 1
+                        log.warning("analysis of %s event %d failed: %s", event["symbol"], event["id"], reply.error)
+                        continue
+                    self._save(event, items, digest, source, flags, reply.data, now)
+                    counts["analysed"] += 1
+        if out_of_funds.is_set():
+            log.error("the LLM account has no balance left; add funds, then run this again")
+        return counts
+
+    def _save(self, event, items, digest: str, source: str, flags: list[str], raw: dict, now: datetime) -> None:
+        facts, quote_flags = scoring.check_quotes(raw, source)
+        publishers = {i["publisher"] for i in items if not i["official"]}
+        status = scoring.verification(bool(event["has_official"]), publishers, facts)
+        amount = scoring.to_crore(facts["main_amount_quote"]) if facts["main_amount_quote"] else None
+        score = scoring.news_quality(
+            facts,
+            self._financials(event["symbol"]),
+            now.date(),
+            (now - datetime.fromisoformat(event["first_published_at"])).days,
+            self._repeated(event, facts, amount),
+        )
+        self.db.execute(
+            "INSERT OR REPLACE INTO analyses VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                event["id"], digest, datetime.now(IST).isoformat(), status, scoring.CONFIDENCE.get(status, "low"),
+                facts["sentiment"], facts["category"], facts["about_company"], facts["summary"], score.total,
+                json.dumps(facts), json.dumps(asdict(score)), json.dumps(flags + quote_flags + score.flags),
+            ),
+        )  # fmt: skip
+
+
+def watchlist(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:
+    """Best event per stock, confirmed stocks first, and why the others were left out."""
+    rows = store.db.execute(
+        "SELECT a.*, e.symbol, e.first_published_at, (SELECT link FROM event_items x JOIN items i ON i.id=x.item_id"
+        " WHERE x.event_id=e.id ORDER BY official DESC, published_at LIMIT 1) AS link"
+        " FROM analyses a JOIN events e ON e.id=a.event_id WHERE e.first_published_at>=? ORDER BY nqs DESC",
+        (since.isoformat(timespec="seconds"),),
+    ).fetchall()
+    # Bad news about a stock overrides good news about it.
+    negative = {
+        r["symbol"]
+        for r in rows
+        if r["about_company"] and r["sentiment"] == "negative" and r["status"] in scoring.CONFIDENCE
+    }
+    best: dict[str, dict] = {}
+    left_out: dict[str, int] = {}
+    for r in rows:
+        reason = ""
+        if not r["about_company"]:
+            reason = "not mainly about the company"
+        elif r["status"] not in scoring.CONFIDENCE:
+            reason = r["status"].lower()
+        elif r["symbol"] in negative:
+            reason = "negative news"
+        elif r["sentiment"] != "positive":
+            reason = "neutral news"
+        elif r["category"] in ("analyst_view", "price_commentary"):
+            reason = "opinion or price commentary"
+        if reason:
+            left_out[reason] = left_out.get(reason, 0) + 1
+            continue
+        kept = best.get(r["symbol"])
+        if kept is None or (kept["status"] != "CONFIRMED" and r["status"] == "CONFIRMED"):
+            best[r["symbol"]] = dict(r)
+    ranked = sorted(best.values(), key=lambda r: (r["status"] != "CONFIRMED", -r["nqs"]))
+    return ranked, left_out

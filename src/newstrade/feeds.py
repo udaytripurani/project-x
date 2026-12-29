@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import requests
 from defusedxml import ElementTree
 
+from newstrade import upstox
 from newstrade.sources import Source
 from newstrade.universe import Universe
 
@@ -147,6 +148,32 @@ def parse_feed(content: bytes, source: Source, universe: Universe, seen_at: date
     return list(items.values())
 
 
+def upstox_items(articles: list[dict], source: Source, universe: Universe, seen_at: datetime) -> list[Item]:
+    items = []
+    for a in articles:
+        title, body = clean_text(a["heading"]), clean_text(a.get("summary") or "")
+        link = canonical_url(a["article_link"])
+        published = datetime.fromtimestamp(a["published_time"] / 1000, IST)
+        items.append(
+            Item(
+                id=item_id(source, title, body, link),
+                source=source.name,
+                publisher=source.publisher,
+                official=False,
+                exchange_filing=False,
+                title=title,
+                body=body,
+                link=link,
+                published_raw=str(a["published_time"]),
+                published_at=published if published <= seen_at + CLOCK_TOLERANCE else None,
+                first_seen_at=seen_at,
+                # Upstox also tags stocks that are only mentioned, so its tags are not used.
+                symbols=universe.match_headline(title),
+            )
+        )
+    return items
+
+
 def fetch(
     source: Source,
     universe: Universe,
@@ -163,6 +190,13 @@ def fetch(
     if last_modified:
         headers["If-Modified-Since"] = last_modified
     try:
+        if source.kind == "upstox":
+            articles = upstox.news_articles(universe)
+            result.checked_at = datetime.now(IST)
+            result.items = upstox_items(articles, source, universe, result.checked_at)
+            result.status = "ok"
+            result.latency_ms = int((time.monotonic() - started) * 1000)
+            return result
         resp = get(source.url, headers=headers, timeout=(5, 20))
         result.checked_at = datetime.now(IST)
         result.http_status = resp.status_code

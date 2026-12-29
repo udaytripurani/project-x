@@ -23,6 +23,7 @@ class Source:
     # False when a feed's publish times cannot be trusted. Such items can never signal.
     reliable_times: bool = True
     poll_seconds: int = 120
+    kind: str = "rss"  # or "upstox"
 
 
 def _nse(name: str, file: str, reliable_times: bool = True) -> Source:
@@ -38,6 +39,7 @@ def _nse(name: str, file: str, reliable_times: bool = True) -> Source:
 
 
 SOURCES: tuple[Source, ...] = (
+    Source("upstox_news", "Upstox", "https://api.upstox.com/v2/news", kind="upstox"),
     _nse("nse_announcements", "Online_announcements.xml"),
     # These two show 12-hour clock times without AM/PM in places.
     _nse("nse_corporate_actions", "Corporate_action.xml", reliable_times=False),

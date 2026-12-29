@@ -3,7 +3,7 @@
 News-to-trade signal engine for Nifty 500 stocks. It produces signals only and never places orders.
 
 - Design: [docs/SPEC.md](docs/SPEC.md)
-- Built so far: the news collector (step 1 of the build order)
+- Built so far: the news collector and news analysis (steps 1 and 2 of the build order)
 
 ## Setup
 
@@ -22,6 +22,19 @@ uv pip install -e '.[dev]'
 ```
 
 Data goes to `data/`, which git ignores. Use `--data-dir` to change it.
+
+## Pre-market list
+
+Copy `.env.example` to `.env` and add the Architect Inference and Upstox keys first.
+
+```bash
+.venv/bin/newstrade financials              # company revenue and profit; refreshes monthly
+.venv/bin/newstrade premarket               # collect, analyse and print the list
+.venv/bin/newstrade premarket --no-collect  # use the news already stored
+```
+
+The list is a watchlist, not a set of trade signals. LLM limits are in `src/newstrade/config.py`.
+Every prompt and reply is stored in the `llm_calls` table.
 
 ### Scheduled runs on macOS
 

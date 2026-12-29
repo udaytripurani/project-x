@@ -116,9 +116,13 @@ Rules:
 
 ## 5. News analysis
 
+### Filing text
+
+NSE's feed often gives only a subject line, so the engine reads the first pages of the attached PDF. Routine compliance filings, such as trading window closures and newspaper notices, are skipped. Scanned PDFs without readable text are flagged and scored on the subject line alone.
+
 ### LLM extraction
 
-Use DeepSeek V4.1 Flash through a third-party host (not DeepSeek's own API), behind a replaceable interface and with a daily spending cap. No benchmark is planned. Store every prompt, response and model version so errors can be traced.
+Use DeepSeek V4.1 Flash through Architect Inference, fixed to one supplier (ZeroGPU) with no fallback, behind a replaceable interface and with a daily spending cap. No benchmark is planned. Store every prompt, response and model version so errors can be traced.
 
 The LLM returns structured facts and does not give a score:
 
@@ -143,7 +147,7 @@ Python calculates NQS from 0 to 100. Price movement is never an input.
 | Stage of the event | 10 |
 | Completeness of financial detail | 10 |
 
-Negative news blocks a long signal whatever the score. Company revenue and profit come from a free API or library, still to be chosen (section 13). Store the reporting period with each figure. If data is missing or out of date, size scores zero and the item is flagged.
+Negative news blocks a long signal whatever the score. Company revenue and profit come from Upstox's fundamentals API. Store the reporting period with each figure. If data is missing or out of date, size scores zero and the item is flagged.
 
 ## 6. Market data
 
@@ -283,9 +287,9 @@ Resolve before the official test run:
 2. NSE feed delay during market hours.
 3. Whether the NSE index, surveillance and price band files download from the server.
 4. Terms of each media publisher on automated and LLM use. Disable any that prohibit it.
-5. Which free API or library supplies company revenue and profit: accuracy, Nifty 500 coverage and terms of use.
+5. Accuracy of Upstox's company figures. On 30 December 2026 it had revenue for 499 of 500 stocks, but figures for some insurers were too old to use.
 6. Whether NSE's feed still holds the full day's filings at 23:55, and whether it really clears at midnight every day.
-7. Provider for DeepSeek V4.1 Flash: JSON schema support, response time, data terms, and monthly cost at real news volume.
+7. Whether to keep ZeroGPU as the LLM supplier. It supports JSON schema and promises zero retention, but Architect Inference had not verified its model identity (reID) on 30 December 2026.
 
 ## 14. Build order
 
