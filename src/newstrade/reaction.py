@@ -105,6 +105,7 @@ class Reference:
     price: float  # last price before publication
     overnight: bool
     sessions_ago: int = 1  # more than 1 if the first report is older than the previous close
+    late_minute: int | None = None  # set if the news came out just before the previous close
 
 
 @dataclass

@@ -81,7 +81,7 @@ One command, `newstrade start`, runs everything in this section and the live ses
 
 | Time | Step |
 |---|---|
-| 8:00 | Start. Refresh stock, surveillance and price band lists. Collect everything published since the last session's close, including weekends and holidays |
+| 8:00 | Start. Refresh stock, surveillance and price band lists. Collect everything published since 14:50 in the last session, including weekends and holidays |
 | 8:00–8:55 | Verify, extract facts and score. Keep polling for new items |
 | 9:00 | Send the opening watchlist to Telegram |
 | 9:00–9:15 | Keep polling. Send an update only if the list changes. Record the pre-open price for information |
@@ -89,7 +89,7 @@ One command, `newstrade start`, runs everything in this section and the live ses
 
 - **Watchlist contents:** stock, headline, NQS, verification status, news time and link, sorted by NQS. CONFIRMED stocks are listed first. CREDIBLE_UNCONFIRMED stocks are marked "watch only".
 - **Order of analysis:** exchange filings first. Anything unfinished at 9:00 joins the list when its analysis completes.
-- **Price reference:** the previous close, stored separately from the live-news reference.
+- **Price reference:** the previous close (for news from 14:50 to 15:30, the last price before it), stored separately from the live-news reference.
 - **Opening gap:** compare the gap at 9:15 with the stock's normal opening gaps. If it is Extended under section 7, wait for a fresh setup.
 - The watchlist is not a signal. Every check in section 9 still applies after 9:15.
 
@@ -134,7 +134,7 @@ Use DeepSeek V4.1 Flash through Architect Inference, fixed to one supplier (Zero
 The LLM returns structured facts and does not give a score:
 
 - What happened, catalyst category and sentiment.
-- Order value, contract duration, counterparty and other stated figures.
+- Order value, contract duration, counterparty and other stated figures. If a report omits the contract length, Python takes it from another report of the same order.
 - Stage: rumour, discussion, negotiation, proposed, signed or completed.
 - Whether the news is new, and whether its impact is short or long term.
 - Effect on revenue, earnings, margins or growth.
@@ -258,9 +258,10 @@ Levels scale with Nifty's 20-day average daily range (ADR). The multiples are pr
 ### Timing
 
 - News is valid for 2 hours from ingestion. Overnight news counts from 9:15.
-- News already more than 2 hours old when first seen is stale and cannot signal. Aggregators often resurface articles that are days old. The exception is news published after the previous session's close, which counts as overnight news.
+- News already more than 2 hours old when first seen is stale and cannot signal. Aggregators often resurface articles that are days old. The exception is news published from 14:50 in the previous session onwards, which counts as overnight news.
 - Official confirmation restarts the window only if it adds new facts. Extension is still measured from before the first report.
-- No new signals after 14:30. Open signals close in the log at 15:15.
+- No new signals after 15:00. Open signals close in the log at 15:15, so a signal at 15:00 has 15 minutes at most.
+- News published from 14:50 comes too late to signal that day, so it also counts as overnight news for the next session. Its move is measured from the last price before it was published. An event that already gave a signal cannot give another.
 - Session times are dated configuration, because NSE changed them during 2026.
 
 ## 10. Signal output
@@ -288,7 +289,7 @@ The automatic log is the official record. Manual paper trades are a second check
 - After 15:30, work out the day's results again from complete candles.
 - Deduct brokerage, taxes and slippage. Slippage is at least half the live spread. Provisional cost for a round trip: 0.10% plus the spread at signal time (0.10% if unknown).
 
-**Baseline:** for each confirmed news event with relative volume of at least 2, buy at the next 1-minute close, with a stop at the last 10-minute low and a 2R target (provisional). Apply the same costs, the 2-hour window, the 14:30 limit and the 0.4–1.5% stop limits.
+**Baseline:** for each confirmed news event with relative volume of at least 2, buy at the next 1-minute close, with a stop at the last 10-minute low and a 2R target (provisional). Apply the same costs, the 2-hour window, the 15:00 limit and the 0.4–1.5% stop limits.
 
 **Verdict at 100 filled signals in total:** continue only if the average net result per signal is clearly positive in R and better than the baseline.
 

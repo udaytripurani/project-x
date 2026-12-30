@@ -87,7 +87,7 @@ def reasons_to_reject(setup: Setup, c: Context) -> list[str]:
     if c.now - c.window_start > config.NEWS_VALID_MINUTES:
         no.append("news window has expired")
     if c.now > config.LAST_SIGNAL_MINUTE:
-        no.append("after 14:30")
+        no.append("too late in the day for a new signal")
 
     if r.state == "unknown":
         no.append("price extension is unknown")

@@ -175,7 +175,7 @@ def premarket(store: Store, universe: Universe, limit: int, collect: bool) -> st
     if collect:
         Collector(store, universe).run(threading.Event(), once=True)
     now = datetime.now(IST)
-    since = upstox.previous_close(now, trading_holidays())
+    since = upstox.news_start(now, trading_holidays())
     analyser = Analyser(store, universe)
     symbols = sorted({c["event"]["symbol"] for c in analyser.candidates(since)})
     if symbols:
@@ -251,12 +251,12 @@ def main() -> int:
             print(premarket(store, universe, args.limit, not args.no_collect))
             return 0
         if args.command == "monitor":
-            since = upstox.previous_close(datetime.now(IST), trading_holidays())
+            since = upstox.news_start(datetime.now(IST), trading_holidays())
             monitor.run(store, universe, since, stop)
             return 0
         if args.command == "results":
             now = datetime.now(IST)
-            since = upstox.previous_close(now, trading_holidays())
+            since = upstox.news_start(now, trading_holidays())
             trader.Trader(store, monitor.Watcher(store, universe), since, None, alerts.Alerts()).settle_earlier(now.date())
             print(trader.results(store, args.run or run_id()))
             return 0

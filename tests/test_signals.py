@@ -122,7 +122,7 @@ def test_good_setup_passes():
         ({"arrived_stale": True}, "already old"),
         ({"repeated": True}, "repeats"),
         ({"now": 121}, "expired"),
-        ({"now": 316, "window_start": 300}, "14:30"),
+        ({"now": 346, "window_start": 300}, "too late in the day"),
         ({"market": Market("unknown", None)}, "market condition"),
         ({"market": Market("weak", -0.6), "reaction": reaction(vs_sector=-0.1)}, "stronger than Nifty"),
         ({"market": Market("weak", -0.6), "reaction": reaction(score=69)}, "weak market"),
@@ -337,6 +337,13 @@ def test_news_window():
     assert window("2026-12-29T20:00", "2026-12-29T20:05") == (0, False)
     assert window("2026-12-30T10:00", "2026-12-30T10:15") == (60, False)
     assert window("2026-12-30T10:00", "2026-12-30T12:30")[1] is True
+
+
+def test_late_news_opens_a_full_window_the_next_morning():
+    since = datetime(2026, 12, 29, 14, 50, tzinfo=IST)
+    event = {k: "2026-12-29T15:16:00+05:30" for k in ("first_published_at", "first_seen_at")}
+    facts = {"main_amount_quote": None, "counterparty": None}
+    assert trader.news_window(event, [], facts, since, date(2026, 12, 30)) == (0, False)
 
 
 def test_confirmation_restarts_the_window_only_with_a_new_fact():

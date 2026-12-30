@@ -72,7 +72,9 @@ MIN_STOP_PCT = 0.4
 MAX_STOP_PCT = 1.5
 TARGET_R = 2.0
 NEWS_VALID_MINUTES = 120
-LAST_SIGNAL_MINUTE = 315  # 14:30
+LAST_SIGNAL_MINUTE = 345  # 15:00
+# 14:50. Later news cannot be collected, analysed and set up before the last signal, so it also counts tomorrow.
+LATE_NEWS_MINUTE = 335
 CLOSE_OUT_MINUTE = 360  # 15:15
 ENTRY_EXPIRY_MINUTES = 10
 RUNAWAY_R = 0.25

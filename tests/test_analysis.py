@@ -201,6 +201,36 @@ def test_previous_close(now, expected):
     assert close.date().isoformat() == expected and (close.hour, close.minute) == (15, 30)
 
 
+def test_news_from_just_before_the_close_counts_for_the_next_session():
+    start = upstox.news_start(datetime(2026, 12, 28, 8, 0, tzinfo=IST), {date(2026, 12, 25)})
+    assert start.isoformat() == "2026-12-24T14:50:00+05:30"
+
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        ("Bags ₹3,400 crore export orders for defence products over five years", 5),
+        ("Orders worth Rs 3,400 crore over a five-year period", 5),
+        ("₹3,400 crore order for a period of 3 years", 3),
+        ("₹3,400 crore order; shares up 63% over the last two years", None),
+        ("₹900 crore order over five years", None),  # another order
+        ("₹3,400 crore order", None),
+    ],
+)
+def test_contract_length_from_another_report(text, years):
+    assert scoring.length_reported(3400.0, [text]) == years
+
+
+def test_order_is_spread_over_years_stated_in_another_event(store, universe, analyser, monkeypatch):
+    monkeypatch.setattr(llm, "extract", lambda prompt, key: reply(facts(contract_years=None)))
+    # Too long before the filing to be joined to it, but about the same order.
+    add(store, universe, MINT, "Olectra Greentech shares jump", "Wins Rs 800 crore order over four years", "https://x/2", "27-Dec-2026 08:00:00")
+    add(store, universe, NSE, "Olectra Greentech Limited", "Order of Rs 800 crore received")
+    analyser.analyse(SINCE, NOW, "k", 10)
+    row = store.db.execute("SELECT facts, flags FROM analyses").fetchone()
+    assert json.loads(row["facts"])["contract_years"] == 4 and "another report" in row["flags"]
+
+
 # Filings
 
 

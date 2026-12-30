@@ -89,11 +89,20 @@ class Watcher:
         if published.date() == today and minute >= 0:
             before = self.prices.session(key, today, minute)
             return Reference(minute, before[-1].close if before else days[-1].close, False)
+        if published.date() == days[-1].day and config.LATE_NEWS_MINUTE <= minute < SESSION_MINUTES:
+            # Too late to act on that day, so measure from just before the news instead of the close before it.
+            if price := self._price_before(key, published.date(), minute, today):
+                return Reference(0, price, True, late_minute=minute)
         # Sessions that had closed when the news came out.
         closed = [d for d in days if d.day < published.date() or (d.day == published.date() and minute >= SESSION_MINUTES)]
         if not closed:
             return None
         return Reference(0, closed[-1].close, True, len(days) - len(closed) + 1)
+
+    def _price_before(self, key: str, day: date, minute: int, today: date) -> float | None:
+        self.history(key, today)  # makes sure the candles are stored
+        candles = self.prices.session(key, day, minute)
+        return candles[-1].close if candles else None
 
     def measure(self, symbol: str, published: datetime, now: datetime) -> Reaction | None:
         today = now.date()
@@ -108,8 +117,10 @@ class Watcher:
 
         def move(key: str) -> float | None:
             days = self.days(key, today)
-            # Match the stock's own reference day.
-            base = days[-ref.sessions_ago].close if len(days) >= ref.sessions_ago else None
+            if ref.late_minute is not None:
+                base = self._price_before(key, days[-1].day, ref.late_minute, today) if days else None
+            else:  # match the stock's own reference day
+                base = days[-ref.sessions_ago].close if len(days) >= ref.sessions_ago else None
             return index_move(self.prices.session(key, today, minute), ref.minute, base, ref.overnight)
 
         key = stock_key(stock)

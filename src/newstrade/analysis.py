@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS analyses (
 """
 FINANCIALS_REFRESH = timedelta(days=30)
 MAX_REPORTS_PER_EVENT = 5
+SAME_ORDER = timedelta(days=7)  # reports this close together with one amount are about one order
 COPY_WINDOW = timedelta(hours=2)  # how far apart the exchanges may publish one filing
 VAGUE_CHARS = 40  # a filing described in less than this says nothing by itself
 MAX_FAILURES_PER_DAY = 3  # stop paying for an event the LLM cannot handle
@@ -219,6 +220,16 @@ class Analyser:
         earlier = (json.loads(r["score"])["amount_crore"] for r in rows)
         return any(e is not None and abs(e - amount) <= 0.02 * amount for e in earlier)
 
+    def _other_reports(self, event) -> list[str]:
+        """Every report on this company from about the same time, whichever event it was filed under."""
+        when = datetime.fromisoformat(event["first_published_at"])
+        rows = self.db.execute(
+            "SELECT DISTINCT title, body FROM items JOIN event_items ON item_id=items.id JOIN events ON events.id=event_id"
+            " WHERE symbol=? AND published_at BETWEEN ? AND ?",
+            (event["symbol"], (when - SAME_ORDER).isoformat(), (when + SAME_ORDER).isoformat()),
+        )
+        return [f"{r['title']}. {r['body']}" for r in rows]
+
     def budget_left(self, now: datetime) -> int:
         """LLM calls still allowed today by the call limit and the spending cap."""
         calls, spent = self.db.execute(
@@ -301,6 +312,10 @@ class Analyser:
         publishers = {i["publisher"] for i in items if not i["official"]}
         status = scoring.verification(bool(event["has_official"]), publishers, facts)
         amount = scoring.to_crore(facts["main_amount_quote"]) if facts["main_amount_quote"] else None
+        if amount and facts["main_amount_kind"] == "order_value" and facts["contract_years"] is None:
+            facts["contract_years"] = scoring.length_reported(amount, self._other_reports(event))
+            if facts["contract_years"]:
+                quote_flags.append(f"contract length of {facts['contract_years']:g} years is from another report")
         score = scoring.news_quality(
             facts,
             self._financials(event["symbol"]),

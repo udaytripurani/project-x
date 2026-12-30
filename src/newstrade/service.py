@@ -77,7 +77,7 @@ def run(
                     holidays, known = load_holidays(), now.date()
                 step = next_step(now, holidays, collected, day_done)
                 if step == "day":
-                    live.run(path, load_universe(data_dir), upstox.previous_close(now, holidays), stop)
+                    live.run(path, load_universe(data_dir), upstox.news_start(now, holidays), stop)
                     if datetime.now(IST).time() >= DAY_END:
                         day_done = now.date()
                 elif step == "collect":

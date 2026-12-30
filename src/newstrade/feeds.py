@@ -24,6 +24,8 @@ IST = ZoneInfo("Asia/Kolkata")
 USER_AGENT = "news-client/1.0"
 MAX_FEED_BYTES = 30_000_000  # BSE's feed grows through the day
 CLOCK_TOLERANCE = timedelta(minutes=5)
+CUT_OFF_TRIES = 3  # NSE sometimes sends a feed that stops partway through
+CUT_OFF_WAIT = 3  # seconds
 
 _TRACKING = {"fbclid", "gclid", "ocid", "cmpid"}
 _BSE_FUND = re.compile(r"9\d{6}")  # BSE codes of mutual fund plans, which post thousands of prices a day
@@ -201,20 +203,28 @@ def fetch(
             result.status = "ok"
             result.latency_ms = int((time.monotonic() - started) * 1000)
             return result
-        resp = get(source.url, headers=headers, timeout=(5, 20))
-        result.checked_at = datetime.now(IST)
-        result.http_status = resp.status_code
-        if resp.status_code == 304:
-            result.status = "unchanged"
-        elif resp.status_code != 200:
-            result.error = f"HTTP {resp.status_code}"
-        elif len(resp.content) > MAX_FEED_BYTES:
-            result.error = f"feed too large: {len(resp.content)} bytes"
-        else:
-            result.items = parse_feed(resp.content, source, universe, result.checked_at)
-            result.etag = resp.headers.get("ETag")
-            result.last_modified = resp.headers.get("Last-Modified")
-            result.status = "ok"
+        for attempt in range(1, CUT_OFF_TRIES + 1):
+            resp = get(source.url, headers=headers, timeout=(5, 20))
+            result.checked_at = datetime.now(IST)
+            result.http_status = resp.status_code
+            if resp.status_code == 304:
+                result.status = "unchanged"
+            elif resp.status_code != 200:
+                result.error = f"HTTP {resp.status_code}"
+            elif len(resp.content) > MAX_FEED_BYTES:
+                result.error = f"feed too large: {len(resp.content)} bytes"
+            else:
+                try:
+                    result.items = parse_feed(resp.content, source, universe, result.checked_at)
+                except ElementTree.ParseError:
+                    if attempt == CUT_OFF_TRIES:
+                        raise
+                    time.sleep(CUT_OFF_WAIT)
+                    continue
+                result.etag = resp.headers.get("ETag")
+                result.last_modified = resp.headers.get("Last-Modified")
+                result.status = "ok"
+            break
     except Exception as exc:  # noqa: BLE001 - reported through the result
         result.error = f"{type(exc).__name__}: {str(exc)[:200]}"
     result.latency_ms = int((time.monotonic() - started) * 1000)

@@ -147,6 +147,19 @@ def test_reference_price(watcher, published, minute, price, overnight, sessions_
     assert watcher.reference("OLECTRA", published, TODAY) == Reference(minute, price, overnight, sessions_ago)
 
 
+def test_late_news_is_measured_from_just_before_it(watcher, monkeypatch):
+    monkeypatch.setattr(market, "_candles", lambda path: [])
+    for key, start in ((KEY, 100.0), (market.NIFTY, 1000.0)):
+        rows = [[f"2026-12-24T15:{m:02}:00+05:30", 1, 1, 1, start + m, 10, 0] for m in range(30)]
+        watcher.prices._store(key, rows)
+    ref = watcher.reference("OLECTRA", at(24, 15, 16), TODAY)
+    assert ref == Reference(0, 115.0, True, 1, late_minute=361)
+    assert watcher._price_before(market.NIFTY, date(2026, 12, 24), ref.late_minute, TODAY) == 1015.0
+    # Without that day's candles, fall back to the close before the news.
+    watcher.db.execute("DELETE FROM candles WHERE day='2026-12-24'")
+    assert watcher.reference("OLECTRA", at(24, 15, 16), TODAY).price == 98.0
+
+
 def test_session_hides_unfinished_candles(watcher):
     now = at(28, 9, 25)
     candles = watcher.prices.session(KEY, TODAY, minute_of(now))

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from newstrade import collector
+from newstrade import collector, feeds
 from newstrade.events import event_type, same_event
 from newstrade.feeds import IST, FetchResult, fetch, parse_feed, parse_time
 from newstrade.sources import SOURCES, Source
@@ -246,7 +246,18 @@ def test_backfill_flag(store, universe):
     assert flag("https://x/3", NOW + timedelta(hours=2)) == 1
 
 
-def test_fetch_reports_failures_instead_of_raising(universe):
+def test_cut_off_feed_is_fetched_again(universe, monkeypatch):
+    waits = []
+    monkeypatch.setattr(feeds.time, "sleep", waits.append)
+    whole = rss(("Titan Company Ltd", "x", "https://x/1", ""))
+    replies = [whole[:-20], whole]
+    result = fetch(NSE, universe, get=lambda *a, **k: SimpleNamespace(status_code=200, content=replies.pop(0), headers={}))
+    assert result.status == "ok" and len(result.items) == 1 and len(waits) == 1
+
+
+def test_fetch_reports_failures_instead_of_raising(universe, monkeypatch):
+    monkeypatch.setattr(feeds.time, "sleep", lambda s: None)
+
     def boom(*_, **__):
         raise ConnectionError("down")
 

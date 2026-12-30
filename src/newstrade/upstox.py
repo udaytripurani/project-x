@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 
 import requests
 
+from newstrade import config
 from newstrade.config import UPSTOX_URL
 from newstrade.universe import Universe
 
@@ -120,3 +121,9 @@ def previous_close(now: datetime, holidays: set[date]) -> datetime:
         if close <= now and day.weekday() < 5 and day not in holidays:
             return close
         day -= timedelta(days=1)
+
+
+def news_start(now: datetime, holidays: set[date]) -> datetime:
+    """When news for the next session begins: shortly before the last close, when it was too late to signal."""
+    opening = previous_close(now, holidays).replace(hour=9, minute=15)
+    return opening + timedelta(minutes=config.LATE_NEWS_MINUTE)

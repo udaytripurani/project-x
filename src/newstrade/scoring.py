@@ -139,6 +139,24 @@ def check_quotes(facts: dict, source: str) -> tuple[dict, list[str]]:
 _NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
 
 
+_LENGTH = re.compile(
+    r"\b(?:over|for|across|spanning|period of|duration of|tenure of)\s+(?:an?\s+|the\s+)?(?:period of\s+)?"
+    rf"(\d{{1,2}}|{'|'.join(_NUMBER_WORDS.values())})[\s-]*(?:years?|yrs?)\b(?!\s+(?:old|ago))",
+    re.I,
+)
+
+
+def length_reported(amount: float, reports: list[str]) -> float | None:
+    """Contract length from another report of the same amount. The longest wins, to avoid overrating the order."""
+    words = {w: n for n, w in _NUMBER_WORDS.items()}
+    found = []
+    for text in reports:
+        amounts = (to_crore(m.group()) for m in _AMOUNT.finditer(text))
+        if any(a is not None and abs(a - amount) <= 0.02 * amount for a in amounts):
+            found += [float(words.get(y.lower()) or y) for y in _LENGTH.findall(text)]
+    return max((y for y in found if y > 0), default=None)
+
+
 def _years_stated(years: float, source: str) -> bool:
     if years <= 0:
         return False
