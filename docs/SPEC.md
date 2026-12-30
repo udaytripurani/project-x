@@ -69,7 +69,7 @@ Copy only the news collector, source list and data models from `udaytripurani/st
 | Sources run once, in sequence | Run continuously and in parallel, with separate timeouts |
 | Full text is limited to 3 articles per source | Fetch it for every mapped candidate the publisher permits |
 
-Media and regulator items are matched on the headline only, because article bodies name many unrelated companies. Lists such as "4 stocks to buy" and market commentary are stored but create no event. NSE's full company list is used to recognise companies outside Nifty 500, so "Cyient DLM" is not read as "Cyient".
+Media and regulator items are matched on the headline only, because article bodies name many unrelated companies. Lists such as "4 stocks to buy" and market commentary are stored but create no event. The exception is a list of stocks entering or leaving F&O or an index: it is an event at every company named in the headline or body (headline only for Google News, whose bodies hold other articles' headlines). NSE's full company list is used to recognise companies outside Nifty 500, so "Cyient DLM" is not read as "Cyient".
 
 NSE corporate action and insider trading feeds, and SEBI's feed, do not give reliable publish times. Their items are stored but cannot signal by themselves.
 

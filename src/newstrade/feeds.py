@@ -134,7 +134,8 @@ def parse_feed(content: bytes, source: Source, universe: Universe, seen_at: date
         symbols = (
             universe.match_filing(title, link, bse_code)
             if source.exchange_filing
-            else universe.match_headline(title)  # bodies mention too many other companies
+            # Google's bodies are headlines of other articles, so they never count.
+            else universe.match_headline(title, "" if source.publisher == "Google News" else body)
         )
         ident = item_id(source, title, body, link)
         items[ident] = Item(
@@ -174,7 +175,7 @@ def upstox_items(articles: list[dict], source: Source, universe: Universe, seen_
                 published_at=published if published <= seen_at + CLOCK_TOLERANCE else None,
                 first_seen_at=seen_at,
                 # Upstox also tags stocks that are only mentioned, so its tags are not used.
-                symbols=universe.match_headline(title),
+                symbols=universe.match_headline(title, body),
             )
         )
     return items

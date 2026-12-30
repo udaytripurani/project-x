@@ -40,6 +40,11 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "BALRAMCHIN": ("Balrampur Chini",),
     "IOC": ("Indian Oil",),
     "VAML": ("Vedanta Aluminium",),
+    "GROWW": ("Groww",),
+    "LENSKART": ("Lenskart",),
+    "OLAELEC": ("Ola Electric",),
+    "LLOYDSME": ("Lloyds Metals",),
+    "TDPOWERSYS": ("TD Power",),
 }
 
 # Names that contain a listed company's name but are not that company.
@@ -52,6 +57,7 @@ NOT_COMPANIES = (
     "SBI Research",
     "Vedanta Group",
     "Vedanta group",
+    "Groww Mutual Fund",
 )
 
 # Endings that headlines usually drop: "HDFC Life Insurance Company" becomes "HDFC Life".
@@ -70,9 +76,28 @@ _ROUNDUP = re.compile(
 )
 MAX_COMPANIES_PER_HEADLINE = 3
 
+# Lists that are an event at every company named: stocks entering or leaving F&O or an index.
+_CHANGE = (
+    r"\b(?:enter(?:s|ing)?|join(?:s|ing)?|add(?:ed)?|includ(?:e|ed|ing)|inclusions?|entrants?|introduc(?:e|es|ing)"
+    r"|exit(?:s|ing)?|exclud(?:e|ed|ing)|exclusions?|removed?|dropped|replaces?)\b"
+)
+_FNO = re.compile(r"\bF&O\b|\bfutures (?:and|&) options\b", re.I)
+_SEVERAL = re.compile(
+    r"\b(?:\d+|two|three|four|five|six|seven|eight|nine|ten) (?:\w+ )?(?:stocks|others|companies)\b"
+    r"|\bothers\b|\bother stocks\b|\bstocks list\b|\bfull list\b",
+    re.I,
+)
+_INDEX_CHANGE = re.compile(
+    r"\bMSCI\b.*\b(?:index|indices|rejig|rebalancing|review)\b"
+    r"|\b(?:nifty|sensex)\b[\w\s]*\b(?:rejig|reshuffle|reconstitution|rebalancing|inclusions?|exclusions?)\b",
+    re.I,
+)
+_CHANGED = re.compile(_CHANGE, re.I)
+_NOT_A_CHANGE = re.compile(r"\b(?:ban|margins?|expiry)\b", re.I)  # "5 stocks enter F&O ban" is daily routine
+
 # Names that are also ordinary words, or are shared with other companies.
 # They count only if one of the context words is present.
-_SHARE_CONTEXT = ("ltd", "limited", "share", "shares", "stock", "stocks", "nse", "bse")
+_SHARE_CONTEXT = ("ltd", "limited", "share", "shares", "stock", "stocks", "nse", "bse", "f&o", "nifty", "msci")
 AMBIGUOUS: dict[str, tuple[str, ...]] = {
     "titan": _SHARE_CONTEXT + ("jewellery", "tanishq", "watches", "tata"),
     "bel": _SHARE_CONTEXT + ("defence", "defense", "electronics", "navratna"),
@@ -136,6 +161,13 @@ def _phrase_pattern(phrase: str, exact: bool) -> str:
         else f"{re.escape(p[0])}(?i:{re.escape(p[1:])})"
         for p in parts
     )  # fmt: skip
+
+
+def is_list_event(headline: str) -> bool:
+    """Whether a headline announces stocks entering or leaving F&O or an index."""
+    if not _CHANGED.search(headline) or _NOT_A_CHANGE.search(headline):
+        return False
+    return bool((_FNO.search(headline) and _SEVERAL.search(headline)) or _INDEX_CHANGE.search(headline))
 
 
 def _has_context(text: str, words: Iterable[str]) -> bool:
@@ -210,10 +242,22 @@ class Universe:
         by_isin = {s.isin: s.symbol for s in self.stocks.values()}
         self.bse_codes = {code: by_isin[isin] for code, isin in isins.items() if isin in by_isin}
 
-    def match_headline(self, text: str) -> list[str]:
-        """Symbols a headline is about, in order. Empty for lists and market commentary."""
+    def match_headline(self, text: str, body: str = "") -> list[str]:
+        """Symbols a headline is about, in order. Empty for stock tips and market commentary.
+
+        `body` is read only when the headline announces a list event, since the headline then
+        often names a few of the companies and the body all of them.
+        """
+        if is_list_event(text):
+            return self._companies(f"{text}. {body}")
+        if _ROUNDUP.search(text):
+            return []
+        found = self._companies(text)
+        return found if len(found) <= MAX_COMPANIES_PER_HEADLINE else []
+
+    def _companies(self, text: str) -> list[str]:
         text = text.replace("\u2019", "'")
-        if self._regex is None or _ROUNDUP.search(text):
+        if self._regex is None:
             return []
         found: list[str] = []
         for m in self._regex.finditer(text):
@@ -224,7 +268,7 @@ class Universe:
             symbol = self._lookup[phrase] if phrase in self._lookup else self._lookup[self._fold(phrase)]
             if symbol and symbol not in found:
                 found.append(symbol)
-        return found if len(found) <= MAX_COMPANIES_PER_HEADLINE else []
+        return found
 
     def match_filing(self, company: str, link: str, bse_code: str = "") -> list[str]:
         """Symbol of the company that made an exchange filing.

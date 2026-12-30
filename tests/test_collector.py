@@ -183,6 +183,69 @@ def test_names_written_differently_from_the_list(text, expected):
     assert universe.match_headline(text) == expected
 
 
+FNO_NAMES = {
+    "CUPID": "Cupid Ltd.",
+    "GROWW": "Billionbrains Garage Ventures Ltd.",
+    "HBLENGINE": "HBL Engineering Ltd.",
+    "LENSKART": "Lenskart Solutions Ltd.",
+    "LLOYDSME": "Lloyds Metals And Energy Ltd.",
+    "TDPOWERSYS": "TD Power Systems Ltd.",
+    "WOCKPHARMA": "Wockhardt Ltd.",
+    "OLAELEC": "Ola Electric Mobility Ltd.",
+}
+FNO_BODY = (
+    "The new F&O entrants are Cupid, Billionbrains Garage Ventures (Groww), HBL Engineering, Lenskart Solutions, "
+    "Lloyds Metals and Energy, TD Power Systems and Wockhardt."
+)
+FNO_ALL = ["CUPID", "GROWW", "HBLENGINE", "LENSKART", "LLOYDSME", "TDPOWERSYS", "WOCKPHARMA"]
+
+
+@pytest.fixture
+def fno_universe() -> Universe:
+    return Universe(Stock(s, n, "Sector", "ISIN") for s, n in FNO_NAMES.items())
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Lenskart, Groww, Cupid, four others enter F&O segment from today - Check lot size and other details",
+        "NSE F&O stocks list with lot size: Groww, Cupid, Lenskart and others join Futures and Options segment from today",
+        "New F&O inclusions: Seven new stocks join from the January series; Check full list",
+        "Nifty Next 50 rejig: Lenskart and Groww to be included",
+    ],
+)
+def test_list_event_maps_every_company_in_the_body(fno_universe, title):
+    assert sorted(fno_universe.match_headline(title, FNO_BODY)) == FNO_ALL
+
+
+@pytest.mark.parametrize(
+    "title, expected",
+    [
+        ("Lenskart, Groww among 5 stocks to buy", []),
+        ("Lenskart, Groww among 5 stocks to enter F&O ban list", []),
+        ("BSE to levy 15% additional margin on 22 F&O stocks, others to join", []),
+        ("Sensex, Nifty join global rally; Lenskart gains", []),
+        ("Cupid shares begin trading with futures and options contracts today", ["CUPID"]),  # body still unread
+        ("Groww Mutual Fund launches ETF", []),
+    ],
+)
+def test_other_headlines_do_not_read_the_body(fno_universe, title, expected):
+    assert fno_universe.match_headline(title, FNO_BODY) == expected
+
+
+def test_list_event_creates_one_event_per_company(store, fno_universe):
+    title = "Lenskart, Groww, Cupid, four others enter F&O segment from today"
+    save(store, fno_universe, MEDIA, (title, FNO_BODY, "https://x/1", "30-Dec-2026 07:41:00"))
+    assert sorted(e["symbol"] for e in events(store)) == FNO_ALL
+
+
+def test_google_news_body_is_never_read(fno_universe):
+    google = Source("g", "Google News", "u")
+    title = "New F&O inclusions: 7 new stocks join the January series; check the full list"
+    (item,) = parse_feed(rss((title, "Ola Electric shares soar on F&O news", "https://x/1", "")), google, fno_universe, NOW)
+    assert item.symbols == []
+
+
 def test_corporate_action_title_with_ex_date(universe):
     assert universe.match_filing("Bharat Electronics Limited - Ex-Date: 31-Dec-2026", "https://x/a") == ["BEL"]
 
