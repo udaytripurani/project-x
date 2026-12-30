@@ -29,6 +29,8 @@ USE_MS = 3000  # the engine reads candles this long after the minute ends (monit
 FIELDS = ("open", "high", "low", "close", "volume")
 VIEWS = {
     "ours": "our own candles, from prices alone",
+    "used": "what signals would read after 3 s in live mode",
+    "quick": "the uncached REST candle read at 3 s",
     "ready": "best available 3 s after the minute",
     "exchange": "the exchange's candles, whenever they came",
     "final": "final: the exchange's, or ours if none came",
@@ -38,6 +40,8 @@ VIEWS = {
 MIN_CONNECTED = 0.99  # of the session's minutes
 MIN_FINAL_MATCH = 0.995  # open, high, low, close and volume all equal
 MIN_EACH_MATCH = 0.98  # for the worst instrument, which would show a wrong subscription
+MIN_USED_MATCH = 0.995  # what signals would have read, including REST where the exchange's candle was not in yet
+MIN_USED_CHECKED = 0.90  # traded minutes on which that was tested
 MIN_READY = 0.99  # traded minutes with a candle within 3 s
 MAX_MISSING = 0.001  # traded minutes we have nothing for
 MAX_REPAIRED = 0.01  # traded minutes that only REST could fill
@@ -81,7 +85,10 @@ def views(row: sqlite3.Row) -> dict[str, Ohlc]:
     return found
 
 
-def check(rows: dict[int, sqlite3.Row], rest: dict[int, Ohlc], index: bool, span: range | None = None) -> tuple[dict, dict]:
+def check(
+    rows: dict[int, sqlite3.Row], rest: dict[int, Ohlc], index: bool, span: range | None = None,
+    quick: dict[int, Ohlc | None] | None = None,
+) -> tuple[dict, dict]:
     """Counts for one instrument, and the minutes whose final candle differs. `span` limits a partial test."""
     n: Counter = Counter()
     ready, settle, differ = Counter(), Counter(), {}
@@ -96,6 +103,12 @@ def check(rows: dict[int, sqlite3.Row], rest: dict[int, Ohlc], index: bool, span
                 n["extra"] += 1
             continue
         n["traded"] += 1
+        if quick and minute in quick:
+            # As pricesource.py: the exchange's candle if it is in, else REST. None here means REST missed a traded minute.
+            early = row and row["source"] == "exchange" and row["settled_ms"] is not None and row["settled_ms"] <= USE_MS
+            nothing = Ohlc(0, 0, 0, 0, -1)
+            offered["quick"] = quick[minute] or nothing
+            offered["used"] = settled(row) if early else offered["quick"]
         repaired = bool(row and row["source"] == "rest")
         n["repaired"] += repaired
         n["missing"] += "final" not in offered and not repaired
@@ -137,7 +150,7 @@ def compare(store: FeedStore, day: date, stop: threading.Event, span: range | No
             if failed >= 5:
                 raise RuntimeError("REST is not answering") from None  # leaves the rest for a later try
             continue
-        result, differ = check(store.candles(key, day), rest, "_INDEX|" in key, span)
+        result, differ = check(store.candles(key, day), rest, "_INDEX|" in key, span, store.quick(key, day))
         with store.db:
             store.db.execute("INSERT OR REPLACE INTO feed_checks VALUES (?,?,?)", (str(day), key, json.dumps(result)))
             store.db.executemany(
@@ -284,6 +297,14 @@ def report(store: FeedStore, day: date | None = None, worst: int = 8) -> str:
         (
             f"final candles equal at least {MIN_FINAL_MATCH:.1%}",
             share(n["final_all"], n["final_compared"]) >= MIN_FINAL_MATCH, f"{share(n['final_all'], n['final_compared']):.2%}",
+        ),
+        (
+            f"what signals would read equal at least {MIN_USED_MATCH:.1%}",
+            share(n["used_all"], n["used_compared"]) >= MIN_USED_MATCH, f"{share(n['used_all'], n['used_compared']):.2%}",
+        ),
+        (
+            f"and tested on at least {MIN_USED_CHECKED:.0%} of minutes",
+            share(n["used_compared"], traded) >= MIN_USED_CHECKED, f"{share(n['used_compared'], traded):.1%}",
         ),
         (f"worst instrument at least {MIN_EACH_MATCH:.0%}", bool(ranked) and rate(results[ranked[0]]) >= MIN_EACH_MATCH,
          f"{rate(results[ranked[0]]):.2%}" if ranked else "-"),

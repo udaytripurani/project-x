@@ -10,7 +10,7 @@ from pathlib import Path
 
 from newstrade.wscandles import Bar, Ohlc
 
-KEEP_DAYS = 10  # about 25 MB a day
+KEEP_DAYS = 10  # about 40 MB a day
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS feed_candles (
     key TEXT NOT NULL, day TEXT NOT NULL, minute INTEGER NOT NULL,
@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS feed_minutes (
     day TEXT NOT NULL, minute INTEGER NOT NULL, connected INTEGER NOT NULL, silent INTEGER NOT NULL,
     counts TEXT NOT NULL, latency TEXT NOT NULL, freshness TEXT NOT NULL, PRIMARY KEY (day, minute)
 );
+-- the uncached REST candle, read when the engine would read it; NULL prices mean REST had none
+CREATE TABLE IF NOT EXISTS feed_quick (
+    key TEXT NOT NULL, day TEXT NOT NULL, minute INTEGER NOT NULL,
+    open REAL, high REAL, low REAL, close REAL, volume REAL, PRIMARY KEY (key, day, minute)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS feed_events (at TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feed_days (day TEXT PRIMARY KEY, minutes INTEGER NOT NULL, keys TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feed_checks (
@@ -64,7 +69,7 @@ class FeedStore:
     def begin(self, day: date, minutes: int, keys: list[str]) -> None:
         old = (day - timedelta(days=KEEP_DAYS)).isoformat()
         with self.db:
-            for table in ("feed_candles", "feed_minutes", "feed_differences"):
+            for table in ("feed_candles", "feed_quick", "feed_minutes", "feed_differences"):
                 self.db.execute(f"DELETE FROM {table} WHERE day<?", (old,))
             self.db.execute("INSERT OR REPLACE INTO feed_days VALUES (?,?,?)", (str(day), minutes, json.dumps(keys)))
 
@@ -79,6 +84,17 @@ class FeedStore:
         ]  # fmt: skip
         with self.db:
             self.db.executemany(_SAVE, rows)
+
+    def save_quick(self, day: date, minute: int, found: dict[str, Ohlc | None]) -> None:
+        rows = [(key, str(day), minute, *(candle or (None,) * 5)) for key, candle in found.items()]
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO feed_quick VALUES (?,?,?,?,?,?,?,?)", rows)
+
+    def quick(self, key: str, day: date) -> dict[int, Ohlc | None]:
+        rows = self.db.execute(
+            "SELECT minute,open,high,low,close,volume FROM feed_quick WHERE key=? AND day=?", (key, str(day))
+        )
+        return {r[0]: None if r[1] is None else Ohlc(*r[1:]) for r in rows}
 
     def save_minute(
         self, day: date, minute: int, connected: bool, silent: int, counts: Counter, latency: Counter, fresh: Counter

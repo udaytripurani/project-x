@@ -575,3 +575,34 @@ def test_comparison_runs_once_after_the_close_and_reports(tmp_path, monkeypatch)
     store.close()
     assert "2 instruments, 12 traded minutes" in text and "100.00%" in text
     assert "FAIL  full session" in text and "Not ready" in text
+
+
+def test_check_covers_what_signals_would_read_in_live_mode(tmp_path):
+    r = Rig()
+    r.trade(-1, 0, 1, 0)
+    r.trade(0, 1, 1, 5)
+    r.book.settle(0, C[0], ms(1, 1), "exchange", r.count)  # in time, so REST's wrong candle is not used
+    store = FeedStore(tmp_path / "f.sqlite")
+    store.save(DAY, {A: r.book.take_changes(5)})
+    store.save_quick(DAY, 0, {A: C[0]._replace(close=999)})
+    store.save_quick(DAY, 1, {A: C[1]})
+    store.save_quick(DAY, 2, {A: None})  # REST did not have a minute that traded
+    result, _ = wscompare.check(store.candles(A, DAY), dict(enumerate(C[:4])), False, quick=store.quick(A, DAY))
+    store.close()
+    n = result["counts"]
+    assert (n["used_compared"], n["used_all"], n["quick_all"]) == (3, 2, 1)
+
+
+def test_quick_rest_candles_are_one_request_and_only_in_shadow(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(market, "last_minutes", lambda keys: asked.append(keys) or {A: {ms(4): C[0], ms(5): C[1]}})
+    store = FeedStore(tmp_path / "f.sqlite")
+    feed = feed_with(tmp_path, Clock(ms(5, 3)), [A, INDEX])
+    monkeypatch.setenv("PRICE_FEED", "live")
+    feed._read_quick(store, 4, [A, INDEX])
+    monkeypatch.setenv("PRICE_FEED", "shadow")
+    feed._read_quick(store, 4, [*(f"NSE_EQ|X{i}" for i in range(520)), A, INDEX][-502:])
+    assert len(asked) == 1 and len(asked[0]) == 500 and asked[0][0] == INDEX
+    feed._read_quick(store, 4, [A, INDEX])
+    assert store.quick(A, DAY) == {4: C[0]} and store.quick(INDEX, DAY) == {4: None}
+    store.close()

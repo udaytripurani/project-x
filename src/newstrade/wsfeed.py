@@ -47,6 +47,8 @@ RETRIES = (1, 2, 5, 10, 15)  # seconds between connection attempts
 REFUSED_SECONDS = 300  # after a 401 or 403, which a quick retry will not fix
 SAVE_SECONDS = 5
 REPAIR_SECOND = 25  # when in the minute to use REST: the live path does its work in the first 20 seconds
+QUICK_SECOND = 3  # when the engine reads candles (monitor.SETTLE_SECONDS)
+QUICK_KEYS = 500  # one request, so the live path is not held up
 AUTHORISE = "/v3/feed/market-data-feed/authorize"
 
 
@@ -344,7 +346,7 @@ class Feed:
 
     def _work(self, finished: threading.Event, keys: list[str]) -> None:
         store = saved = None
-        counted, repaired = self.minute(), None
+        counted, repaired, quick = self.minute(), None, self.minute()
         while True:
             last = finished.wait(0.5)
             try:
@@ -360,6 +362,9 @@ class Feed:
                 if last or saved is None or self._clock() - saved >= SAVE_SECONDS:
                     saved = self._clock()
                     self._save(store, minute)
+                if QUICK_SECOND <= second < QUICK_SECOND + 5 and quick != minute and not last:
+                    quick = minute
+                    self._read_quick(store, minute - 1, keys)
                 if second >= REPAIR_SECOND and repaired != minute and not last:
                     repaired = minute
                     self._repair(minute - 1)
@@ -403,6 +408,19 @@ class Feed:
                 "price feed: %d updates last minute, median latency %s ms, %d instruments silent, %d dropped",
                 counts["ticks"], quantile(latency, 0.5), silent, dropped(counts),
             )  # fmt: skip
+
+    def _read_quick(self, store: FeedStore, minute: int, keys: list[str]) -> None:
+        """Record what REST would give the engine now, to test the fallback of pricesource.py as well."""
+        if not 0 <= minute < self.minutes or mode() != "shadow":
+            return
+        asked = sorted(keys, key=lambda k: "_INDEX|" not in k)[:QUICK_KEYS]  # indices first: there are few
+        try:
+            found = market.last_minutes(asked)
+        except (requests.RequestException, RuntimeError, KeyError, ValueError) as exc:
+            log.warning("price feed could not read quick REST candles: %s", type(exc).__name__)
+            return
+        start = self.open_ms + minute * 60_000
+        store.save_quick(self.day, minute, {k: found.get(k, {}).get(start) for k in asked})
 
     def _repair(self, minute: int) -> None:
         """Fill the last minute from REST where a break in the connection left a hole."""

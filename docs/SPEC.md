@@ -178,6 +178,7 @@ Upstox's Market Data Feed V3 is to replace the REST candles above, once a full s
 - **Breaks:** a minute not watched from start to end is marked incomplete. The exchange's candle completes it, or else REST does. The feed reconnects after an error, 15 seconds without even a ping, or 30 seconds of the session without a price.
 - **Minutes without trades** get a flat candle with no volume, as REST gives.
 - **Late or repeated prices:** repeats are ignored, also when their trade time steps back a second, which Upstox's sometimes does. A late price can widen a candle that is not settled, but cannot change its close or volume, nor a settled candle.
+- **Fallback test:** in shadow, one uncached REST call at 3 seconds past each minute records what the fallback would have given signals.
 - **Check against REST:** from 15:45 every instrument's candles are compared with settled REST candles, one request a second. `newstrade feed` shows the result and the pass criteria, which are constants in `wscompare.py`.
 - **Going live:** `PRICE_FEED=live` in `.env` makes signals read the feed first. For candles the exchange has not sent within 3 seconds, one uncached REST call covers all instruments. Anything still missing is loaded as before. The rules version does not change with this setting, so note the date of a switch.
 
