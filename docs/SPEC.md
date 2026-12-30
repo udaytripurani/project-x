@@ -163,14 +163,14 @@ Upstox is the only market data source, using its read-only Analytics Token. Expe
 - Live monitoring starts only once news qualifies or enters the watchlist.
 - Prices before that point come from 1-minute candles, so pre-news prices are accurate only to the minute.
 - Collect price, volume, traded value, VWAP, spread and depth, plus Nifty and sector indices.
-- Refresh 1-minute candles every minute and quotes every 10 seconds, for at most 25 stocks. This stays inside Upstox's limit of 2,000 calls per 30 minutes without needing a WebSocket.
+- Read finished 1-minute candles every minute and quotes every 10 seconds, for at most 25 stocks.
 - Use only finished candles, so a replay of a past session cannot see the future.
 - Relative volume compares with the same time of day in past sessions.
 - Buying/selling imbalance is left out of v1 because the data is too thin to support it.
 
-### WebSocket price feed (in shadow)
+### WebSocket price feed
 
-Upstox's Market Data Feed V3 is to replace the REST candles above, once a full session has shown that its candles are right. Until then `newstrade start` runs it in shadow: it connects at 8:55 on trading days, writes only to its own file (`data/feed.sqlite`), and signals do not read it.
+Candles come from Upstox's Market Data Feed V3. Reading REST's intraday candles every minute was dropped on 30 December 2026: that answer is cached for 30 seconds, so prices were a minute old in 81% of checks. The feed went live without the planned day in shadow, by decision; signals are on paper only. It connects at 8:55 on trading days and records to its own file (`data/feed.sqlite`).
 
 - **Subscription:** the Nifty 500, their sector indices and Nifty (519 instruments), all in Full mode on one connection. Upstox allows 2,000 in Full mode and 2 connections per user.
 - **Two candles a minute:** ours, from the prices received and dated by the exchange's last trade time; and the exchange's own finished candle, which Full mode carries. That one arrives with the instrument's first trade of the next minute and is preferred. Upstox sends about one update a second, not every trade, so ours can miss a high or low.
@@ -178,9 +178,9 @@ Upstox's Market Data Feed V3 is to replace the REST candles above, once a full s
 - **Breaks:** a minute not watched from start to end is marked incomplete. The exchange's candle completes it, or else REST does. The feed reconnects after an error, 15 seconds without even a ping, or 30 seconds of the session without a price.
 - **Minutes without trades** get a flat candle with no volume, as REST gives.
 - **Late or repeated prices:** repeats are ignored, also when their trade time steps back a second, which Upstox's sometimes does. A late price can widen a candle that is not settled, but cannot change its close or volume, nor a settled candle.
-- **Fallback test:** in shadow, one uncached REST call at 3 seconds past each minute records what the fallback would have given signals.
+- **Fallback:** for candles the exchange has not sent within 3 seconds, or if the feed is down, one uncached REST call covers all watched instruments. REST's intraday candles only fill earlier minutes, and recheck each instrument every 15 minutes. A Telegram message says when the feed is down.
+- **Fallback check:** one more REST call each minute records what the fallback offers, for the check below.
 - **Check against REST:** from 15:45 every instrument's candles are compared with settled REST candles, one request a second. `newstrade feed` shows the result and the pass criteria, which are constants in `wscompare.py`.
-- **Going live:** `PRICE_FEED=live` in `.env` makes signals read the feed first. For candles the exchange has not sent within 3 seconds, one uncached REST call covers all instruments. Anything still missing is loaded as before. The rules version does not change with this setting, so note the date of a switch.
 
 ### Market Reaction Score (provisional)
 

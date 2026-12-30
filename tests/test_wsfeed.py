@@ -481,7 +481,7 @@ def test_falls_back_to_rest_and_returns_to_the_websocket(production):
     assert stored(prices, A) == C[:4]
 
 
-def test_when_both_fail_the_old_method_runs(production):
+def test_when_both_fail_the_whole_day_is_loaded(production):
     source, prices, feed, rest, _ = production
     feed.ok, rest["error"] = False, requests.ConnectionError()
     assert source.fill(prices, {A, B}, DAY, 3) == {A, B}
@@ -505,38 +505,50 @@ def watched(monkeypatch):
     monkeypatch.setattr(watcher, "days", lambda key, today: [])
     monkeypatch.setattr(watcher, "history", lambda key, today: {})
     loads = []
-    monkeypatch.setattr(watcher.prices, "load_today", loads.append)
+    monkeypatch.setattr(watcher.prices, "load_today", lambda key, **_: loads.append(key))
     yield watcher, loads
     store.close()
 
 
-def test_shadow_mode_leaves_the_live_path_alone(watched):
-    watcher, loads = watched
-    now = datetime(2026, 12, 31, 9, 18, 3, tzinfo=IST)
-    monitor._measure_all(watcher, [{"symbol": "A"}], now)
-    assert sorted(loads) == sorted(wsfeed.keys_for(UNIVERSE))
+def measure_with(watcher, incomplete):
+    source = type("Source", (), {"fill": lambda self, prices, keys, today, minute: incomplete})()
+    monitor._measure_all(watcher, [{"symbol": "A"}], datetime(2026, 12, 31, 9, 18, 3, tzinfo=IST), None, None, source)
 
 
-def test_live_mode_loads_from_rest_only_what_is_missing(watched):
+def test_whole_day_is_loaded_only_for_incomplete_instruments(watched):
     watcher, loads = watched
-    now = datetime(2026, 12, 31, 9, 18, 3, tzinfo=IST)
-    source = type("Source", (), {"fill": lambda self, prices, keys, today, minute: {market.NIFTY}})()
-    monitor._measure_all(watcher, [{"symbol": "A"}], now, source=source)
+    measure_with(watcher, set())
+    assert loads == []
+    measure_with(watcher, {market.NIFTY})
     assert loads == [market.NIFTY]
 
 
-@pytest.mark.parametrize("value, used", [(None, False), ("shadow", False), ("live", True), ("nonsense", False)])
-def test_signals_read_the_feed_only_when_told_to(monkeypatch, value, used):
-    monkeypatch.delenv("PRICE_FEED", raising=False)
-    if value:
-        monkeypatch.setenv("PRICE_FEED", value)
+def test_cached_rest_candles_do_not_replace_the_newest(monkeypatch):
+    store = Store(":memory:")
+    prices = Prices(store.db)
+    old = [[f"2026-12-31T09:{15 + m}:00+05:30", 1, 1, 1, 1, 1] for m in range(4)]
+    monkeypatch.setattr(market, "_candles", lambda path: old)
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", [(A, str(DAY), m, *C[m]) for m in (0, 2)]
+        )
+    prices.load_today(A, keep_from=2)
+    one = Ohlc(1, 1, 1, 1, 1)
+    assert stored(prices, A) == [one, one, C[2], one]  # held and new enough: kept; missing: filled
+    prices.load_today(A)
+    assert stored(prices, A) == [one] * 4
+    store.close()
+
+
+def test_signals_read_the_feed_and_rest_if_it_will_not_start(production):
+    _, prices, _, rest, calls = production
     feed = type("F", (), {"watch": lambda self, keys, day: None})()
-    assert (service.start_feed(feed, UNIVERSE, DAY) is not None) == used
-
-
-def test_a_feed_that_will_not_start_is_ignored():
+    assert service.start_feed(feed, UNIVERSE, DAY).feed is feed
     broken = type("F", (), {"watch": lambda self, keys, day: 1 / 0})()
-    assert service.start_feed(broken, UNIVERSE, DAY) is None
+    source = service.start_feed(broken, UNIVERSE, DAY)
+    rest[A] = {ms(0): C[0]}
+    assert not source.connected() and source.fill(prices, {A}, DAY, 1) == set()
+    assert stored(prices, A) == [C[0]] and calls == [[A]]
 
 
 # The comparison
@@ -574,10 +586,10 @@ def test_comparison_runs_once_after_the_close_and_reports(tmp_path, monkeypatch)
     text = wscompare.report(store)
     store.close()
     assert "2 instruments, 12 traded minutes" in text and "100.00%" in text
-    assert "FAIL  full session" in text and "Not ready" in text
+    assert "FAIL  full session" in text and "Not all passed" in text
 
 
-def test_check_covers_what_signals_would_read_in_live_mode(tmp_path):
+def test_check_covers_what_signals_read(tmp_path):
     r = Rig()
     r.trade(-1, 0, 1, 0)
     r.trade(0, 1, 1, 5)
@@ -593,14 +605,11 @@ def test_check_covers_what_signals_would_read_in_live_mode(tmp_path):
     assert (n["used_compared"], n["used_all"], n["quick_all"]) == (3, 2, 1)
 
 
-def test_quick_rest_candles_are_one_request_and_only_in_shadow(tmp_path, monkeypatch):
+def test_quick_rest_candles_are_one_request(tmp_path, monkeypatch):
     asked = []
     monkeypatch.setattr(market, "last_minutes", lambda keys: asked.append(keys) or {A: {ms(4): C[0], ms(5): C[1]}})
     store = FeedStore(tmp_path / "f.sqlite")
     feed = feed_with(tmp_path, Clock(ms(5, 3)), [A, INDEX])
-    monkeypatch.setenv("PRICE_FEED", "live")
-    feed._read_quick(store, 4, [A, INDEX])
-    monkeypatch.setenv("PRICE_FEED", "shadow")
     feed._read_quick(store, 4, [*(f"NSE_EQ|X{i}" for i in range(520)), A, INDEX][-502:])
     assert len(asked) == 1 and len(asked[0]) == 500 and asked[0][0] == INDEX
     feed._read_quick(store, 4, [A, INDEX])

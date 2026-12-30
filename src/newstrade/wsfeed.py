@@ -1,11 +1,8 @@
-"""Live prices over Upstox's Market Data Feed V3 WebSocket.
+"""Live prices over Upstox's Market Data Feed V3 WebSocket: the engine's main source of candles.
 
-Runs in its own threads and writes only to its own database, so a fault here cannot reach the
-live path. PRICE_FEED in .env says what it is used for:
-
-- shadow (default): record candles and compare them with REST after the close;
-- live: signals read its candles first and REST fills whatever it lacks (see pricesource.py);
-- off: do not connect.
+Runs in its own threads and writes only to its own database, so a fault here cannot stop the
+engine: pricesource.py then takes the candles from REST. Every candle is also recorded, and
+compared with settled REST candles after the close.
 
 Documentation: https://upstox.com/developer/api-documentation/v3/get-market-data-feed
 """
@@ -15,7 +12,6 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import os
 import random
 import threading
 import time
@@ -50,14 +46,6 @@ REPAIR_SECOND = 25  # when in the minute to use REST: the live path does its wor
 QUICK_SECOND = 3  # when the engine reads candles (monitor.SETTLE_SECONDS)
 QUICK_KEYS = 500  # one request, so the live path is not held up
 AUTHORISE = "/v3/feed/market-data-feed/authorize"
-
-
-def mode() -> str:
-    value = os.environ.get("PRICE_FEED", "shadow").strip().lower()
-    if value not in ("shadow", "live", "off"):
-        log.error("PRICE_FEED must be shadow, live or off; using shadow")
-        return "shadow"
-    return value
 
 
 def keys_for(universe: Universe) -> list[str]:
@@ -410,8 +398,8 @@ class Feed:
             )  # fmt: skip
 
     def _read_quick(self, store: FeedStore, minute: int, keys: list[str]) -> None:
-        """Record what REST would give the engine now, to test the fallback of pricesource.py as well."""
-        if not 0 <= minute < self.minutes or mode() != "shadow":
+        """Record what REST offers when the engine reads its candles, to check the fallback of pricesource.py too."""
+        if not 0 <= minute < self.minutes:
             return
         asked = sorted(keys, key=lambda k: "_INDEX|" not in k)[:QUICK_KEYS]  # indices first: there are few
         try:

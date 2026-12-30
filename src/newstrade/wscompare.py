@@ -29,18 +29,18 @@ USE_MS = 3000  # the engine reads candles this long after the minute ends (monit
 FIELDS = ("open", "high", "low", "close", "volume")
 VIEWS = {
     "ours": "our own candles, from prices alone",
-    "used": "what signals would read after 3 s in live mode",
+    "used": "what signals read, 3 s after the minute",
     "quick": "the uncached REST candle read at 3 s",
     "ready": "best available 3 s after the minute",
     "exchange": "the exchange's candles, whenever they came",
     "final": "final: the exchange's, or ours if none came",
 }
 
-# Every one of these must hold over a full session before PRICE_FEED=live is worth considering.
+# Every one of these must hold over a full session for the feed to count as proven.
 MIN_CONNECTED = 0.99  # of the session's minutes
 MIN_FINAL_MATCH = 0.995  # open, high, low, close and volume all equal
 MIN_EACH_MATCH = 0.98  # for the worst instrument, which would show a wrong subscription
-MIN_USED_MATCH = 0.995  # what signals would have read, including REST where the exchange's candle was not in yet
+MIN_USED_MATCH = 0.995  # what signals read, including REST where the exchange's candle was not in yet
 MIN_USED_CHECKED = 0.90  # traded minutes on which that was tested
 MIN_READY = 0.99  # traded minutes with a candle within 3 s
 MAX_MISSING = 0.001  # traded minutes we have nothing for
@@ -299,7 +299,7 @@ def report(store: FeedStore, day: date | None = None, worst: int = 8) -> str:
             share(n["final_all"], n["final_compared"]) >= MIN_FINAL_MATCH, f"{share(n['final_all'], n['final_compared']):.2%}",
         ),
         (
-            f"what signals would read equal at least {MIN_USED_MATCH:.1%}",
+            f"what signals read equal at least {MIN_USED_MATCH:.1%}",
             share(n["used_all"], n["used_compared"]) >= MIN_USED_MATCH, f"{share(n['used_all'], n['used_compared']):.2%}",
         ),
         (
@@ -315,11 +315,11 @@ def report(store: FeedStore, day: date | None = None, worst: int = 8) -> str:
         (f"dropped at most {MAX_DROPPED:.2%}", share(dropped(counts), counts["ticks"]) <= MAX_DROPPED, f"{share(dropped(counts), counts['ticks']):.3%}"),
         (f"no break over {MAX_OUTAGE} s", max(breaks, default=0) <= MAX_OUTAGE, f"{max(breaks, default=0):.0f} s"),
     ]  # fmt: skip
-    lines.append("\nReady to go live?")
+    lines.append("\nIs the feed good enough?")
     lines += [f"  {'pass' if ok else 'FAIL'}  {name}: {value}" for name, ok, value in tests]
     lines.append(
-        "All passed. PRICE_FEED=live in .env would turn it on; that is your decision."
+        "All passed."
         if all(ok for _, ok, _ in tests)
-        else "Not ready. Keep PRICE_FEED=shadow."
+        else "Not all passed. Look into the failures before trusting the day's signals."
     )
     return "\n".join(lines)

@@ -1,8 +1,8 @@
-"""The production path: candles from the WebSocket feed, with REST for whatever it lacks.
+"""The engine's candles: from the WebSocket feed, with REST for whatever it lacks.
 
-Used only when PRICE_FEED=live. It writes the same candles the engine has always read, so nothing
-downstream can tell where they came from. Any instrument it cannot complete is handed back to the
-caller, which then loads it from REST exactly as before.
+Nothing downstream can tell where a candle came from. An instrument with earlier minutes missing,
+or that neither the feed nor the uncached REST call could complete, is handed back to the caller,
+which then loads its whole day from REST.
 """
 
 from __future__ import annotations
@@ -25,16 +25,19 @@ RETRY_MINUTES = 5  # before asking REST again for older minutes it did not have
 
 
 class PriceSource:
-    def __init__(self, feed: Feed):
+    def __init__(self, feed: Feed | None):
         self.feed = feed
         self._weak: dict[str, set[int]] = {}  # minutes stored from our own ticks, to be replaced when settled
         self._asked: dict[str, int] = {}
+
+    def connected(self) -> bool:
+        return self.feed is not None and self.feed.healthy()
 
     def fill(self, prices: Prices, keys: set[str], today: date, now_minute: int) -> set[str]:
         """Store the finished candles for `keys`. Returns those that still need the usual REST load."""
         try:
             return self._fill(prices, keys, today, now_minute)
-        except Exception as exc:  # noqa: BLE001 - the usual method must still run
+        except Exception as exc:  # noqa: BLE001 - REST must still be tried
             log.warning("WebSocket prices failed, using REST: %s", type(exc).__name__)
             return set(keys)
 
@@ -46,7 +49,7 @@ class PriceSource:
         rows: dict[tuple[str, int], Ohlc] = {}
         ticks: dict[tuple[str, int], Ohlc] = {}
         # A feed for another day would hold the wrong minutes.
-        use_feed = self.feed.healthy() and self.feed.day == today
+        use_feed = self.connected() and self.feed.day == today
         for key in keys:
             wanted = (set(range(newest + 1)) - set(have[key])) | self._weak.get(key, set())
             for minute, bar in (self.feed.bars(key) if use_feed else {}).items():
@@ -98,7 +101,7 @@ class PriceSource:
 
     def quotes(self, keys: list[str]) -> dict[str, Quote]:
         """Live quotes from the feed if it has every one of them, otherwise from REST."""
-        found = {k: q for k in keys if (q := self.feed.quote(k))}
+        found = {k: q for k in keys if (q := self.feed.quote(k))} if self.feed else {}
         return found if len(found) == len(keys) else market.quotes(keys)
 
 

@@ -130,18 +130,23 @@ class Prices:
             newest = max(r[0][:10] for r in rows)
             self.db.execute("INSERT OR REPLACE INTO candle_loads VALUES (?,?,?)", (key, first.isoformat(), newest))
 
-    def load_today(self, key: str) -> None:
-        with self.db:
-            self._store(key, _candles(f"/v3/historical-candle/intraday/{quote(key)}/minutes/1"))
+    def load_today(self, key: str, keep_from: int = SESSION_MINUTES) -> None:
+        """Store today's candles. Those already held from minute `keep_from` on are kept.
 
-    def _store(self, key: str, rows: list[list]) -> None:
-        values = []
+        Upstox caches this answer for 30 seconds and its newest candle can lack the last trades.
+        """
+        with self.db:
+            self._store(key, _candles(f"/v3/historical-candle/intraday/{quote(key)}/minutes/1"), keep_from)
+
+    def _store(self, key: str, rows: list[list], keep_from: int = SESSION_MINUTES) -> None:
+        values, newest = [], []
         for ts, o, h, low, c, v, *_ in rows:
             when = datetime.fromisoformat(ts).astimezone(IST)
             minute = minute_of(when)
             if 0 <= minute < SESSION_MINUTES:
-                values.append((key, when.date().isoformat(), minute, o, h, low, c, v))
+                (newest if minute >= keep_from else values).append((key, when.date().isoformat(), minute, o, h, low, c, v))
         self.db.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?)", values)
+        self.db.executemany("INSERT OR IGNORE INTO candles VALUES (?,?,?,?,?,?,?,?)", newest)
 
     def session(self, key: str, day: date, before_minute: int = SESSION_MINUTES) -> list[Candle]:
         """Candles that had finished by `before_minute`, so a replay cannot see the future."""

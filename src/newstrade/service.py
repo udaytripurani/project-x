@@ -59,16 +59,14 @@ def stay_awake() -> None:
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
 
 
-def start_feed(feed: wsfeed.Feed | None, universe: Universe, today: date) -> PriceSource | None:
-    """Start the WebSocket feed for the day. Returns it only if signals are to read it."""
-    if feed is None:
-        return None
+def start_feed(feed: wsfeed.Feed, universe: Universe, today: date) -> PriceSource:
+    """Start the WebSocket feed for the day. If it will not start, prices come from REST."""
     try:
         feed.watch(wsfeed.keys_for(universe), today)
-        return PriceSource(feed) if wsfeed.mode() == "live" else None
+        return PriceSource(feed)
     except Exception as exc:  # noqa: BLE001 - the day goes ahead without it
         log.error("WebSocket feed not started: %s", type(exc).__name__)
-        return None
+        return PriceSource(None)
 
 
 def run(
@@ -82,10 +80,8 @@ def run(
     alerts.send("Started. Collecting news day and night; signals on trading days from 9:15. No orders are placed.")
     collected = day_done = known = None
     holidays: set[date] = set()
-    feed = None
-    if wsfeed.mode() != "off":
-        feed = wsfeed.Feed(data_dir / "feed.sqlite", stop)
-        feed.start()
+    feed = wsfeed.Feed(data_dir / "feed.sqlite", stop)
+    feed.start()
     try:
         while not stop.is_set():
             now = datetime.now(IST)
@@ -114,6 +110,6 @@ def run(
                 stop.wait(60)
             stop.wait(20)
     finally:
-        if feed and stop.is_set():
+        if stop.is_set():
             feed.join(5)
         alerts.close()

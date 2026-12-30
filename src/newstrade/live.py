@@ -99,7 +99,7 @@ def check_quiet(store: Store, now: datetime, alerts: Alerts) -> None:
 
 
 def run(
-    path: Path, universe: Universe, since: datetime, stop: threading.Event, source: PriceSource | None = None
+    path: Path, universe: Universe, since: datetime, stop: threading.Event, source: PriceSource
 ) -> None:
     alerts, store = Alerts(), Store(path)
     threads, finished = [], threading.Event()
@@ -126,6 +126,8 @@ def run(
                     shown = text
                     alerts.send(text)
             check_quiet(store, now, alerts)
+            if minute_of(now) > 0 and not source.connected():
+                alerts.problem("price feed", "the live price feed is down; using REST prices until it is back")
             if trader.surveillance is None and now.minute % 10 == 0:
                 trader.surveillance = surveillance.load(today, since.date())
 
