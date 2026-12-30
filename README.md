@@ -46,6 +46,19 @@ Every prompt and reply is stored in the `llm_calls` table.
 `monitor` only watches. `replay` shows what the engine would have said in a past session, including
 any setups, assuming the news was confirmed and scored 80.
 
+## WebSocket price feed
+
+`start` also records live prices from Upstox's WebSocket and checks them against REST after the close.
+Signals do not use them yet.
+
+```bash
+.venv/bin/newstrade feed                    # the latest day: match with REST, delays, breaks, pass or fail
+.venv/bin/newstrade feed --day 2026-12-31   # another day; add --compare to run the check now
+```
+
+`PRICE_FEED` in `.env` is `shadow` by default. `live` lets signals read the feed, with REST as the
+fallback; do that only after a full session passes. `off` stops it.
+
 ## Live signals
 
 ```bash

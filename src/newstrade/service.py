@@ -13,10 +13,11 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from newstrade import live, upstox
+from newstrade import live, upstox, wsfeed
 from newstrade.alerts import Alerts
 from newstrade.collector import Collector
 from newstrade.feeds import IST
+from newstrade.pricesource import PriceSource
 from newstrade.store import Store
 from newstrade.universe import Universe
 
@@ -58,6 +59,18 @@ def stay_awake() -> None:
         subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
 
 
+def start_feed(feed: wsfeed.Feed | None, universe: Universe, today: date) -> PriceSource | None:
+    """Start the WebSocket feed for the day. Returns it only if signals are to read it."""
+    if feed is None:
+        return None
+    try:
+        feed.watch(wsfeed.keys_for(universe), today)
+        return PriceSource(feed) if wsfeed.mode() == "live" else None
+    except Exception as exc:  # noqa: BLE001 - the day goes ahead without it
+        log.error("WebSocket feed not started: %s", type(exc).__name__)
+        return None
+
+
 def run(
     data_dir: Path,
     load_universe: Callable[[Path], Universe],
@@ -69,6 +82,10 @@ def run(
     alerts.send("Started. Collecting news day and night; signals on trading days from 9:15. No orders are placed.")
     collected = day_done = known = None
     holidays: set[date] = set()
+    feed = None
+    if wsfeed.mode() != "off":
+        feed = wsfeed.Feed(data_dir / "feed.sqlite", stop)
+        feed.start()
     try:
         while not stop.is_set():
             now = datetime.now(IST)
@@ -77,7 +94,9 @@ def run(
                     holidays, known = load_holidays(), now.date()
                 step = next_step(now, holidays, collected, day_done)
                 if step == "day":
-                    live.run(path, load_universe(data_dir), upstox.news_start(now, holidays), stop)
+                    universe = load_universe(data_dir)
+                    source = start_feed(feed, universe, now.date())
+                    live.run(path, universe, upstox.news_start(now, holidays), stop, source)
                     if datetime.now(IST).time() >= DAY_END:
                         day_done = now.date()
                 elif step == "collect":
@@ -95,4 +114,6 @@ def run(
                 stop.wait(60)
             stop.wait(20)
     finally:
+        if feed and stop.is_set():
+            feed.join(5)
         alerts.close()

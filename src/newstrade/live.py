@@ -14,6 +14,7 @@ from newstrade.analysis import Analyser, watchlist
 from newstrade.collector import Collector
 from newstrade.feeds import IST
 from newstrade.market import SESSION_MINUTES, minute_of, stock_key
+from newstrade.pricesource import PriceSource
 from newstrade.store import Store
 from newstrade.trader import Trader, day_summary
 from newstrade.universe import Universe
@@ -97,7 +98,9 @@ def check_quiet(store: Store, now: datetime, alerts: Alerts) -> None:
             alerts.problem(f"quiet:{exchange}", f"no {exchange} announcement for over an hour")
 
 
-def run(path: Path, universe: Universe, since: datetime, stop: threading.Event) -> None:
+def run(
+    path: Path, universe: Universe, since: datetime, stop: threading.Event, source: PriceSource | None = None
+) -> None:
     alerts, store = Alerts(), Store(path)
     threads, finished = [], threading.Event()
     try:
@@ -128,7 +131,7 @@ def run(path: Path, universe: Universe, since: datetime, stop: threading.Event) 
 
         while not stop.is_set():
             try:
-                monitor.run(store, universe, since, stop, watcher, trader, alerts, each_minute)
+                monitor.run(store, universe, since, stop, watcher, trader, alerts, each_minute, source)
                 break
             except Exception as exc:  # noqa: BLE001 - keep the service up through any fault
                 log.exception("monitor crashed")

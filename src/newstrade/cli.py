@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from newstrade import alerts, config, monitor, service, trader, upstox
+from newstrade import alerts, config, monitor, service, trader, upstox, wscompare
 from newstrade.analysis import Analyser, watchlist
 from newstrade.collector import Collector
 from newstrade.feeds import IST, USER_AGENT
@@ -23,6 +23,7 @@ from newstrade.signals import run_id
 from newstrade.sources import SOURCES
 from newstrade.store import Store
 from newstrade.universe import ALL_EQUITIES_URL, BSE_CODES_URL, NIFTY500_URL, Universe
+from newstrade.wsstore import FeedStore
 
 log = logging.getLogger("newstrade")
 
@@ -203,8 +204,21 @@ def replay(store: Store, universe: Universe, symbol: str, news: datetime, day: d
     return "\n".join(lines)
 
 
+def feed_report(data_dir: Path, day: date | None, compare: bool) -> str:
+    path = data_dir / "feed.sqlite"
+    if not path.exists():
+        return "The WebSocket feed has not recorded anything yet."
+    store = FeedStore(path)
+    try:
+        if compare:
+            wscompare.compare(store, day or datetime.now(IST).date(), threading.Event())
+        return wscompare.report(store, day)
+    finally:
+        store.close()
+
+
 COMMANDS = (
-    "run", "once", "report", "financials", "premarket", "monitor", "replay", "start", "results", "telegram",
+    "run", "once", "report", "financials", "premarket", "monitor", "replay", "start", "results", "telegram", "feed",
 )  # fmt: skip
 
 
@@ -216,7 +230,8 @@ def main() -> int:
     parser.add_argument("--no-collect", action="store_true", help="premarket: use the news already stored")
     parser.add_argument("--symbol", help="replay: NSE symbol")
     parser.add_argument("--news", type=datetime.fromisoformat, help="replay: news time, such as 2026-12-26T17:00")
-    parser.add_argument("--day", type=date.fromisoformat, help="replay: session to replay, such as 2026-12-28")
+    parser.add_argument("--day", type=date.fromisoformat, help="replay, feed: session, such as 2026-12-28")
+    parser.add_argument("--compare", action="store_true", help="feed: check the day against REST now")
     parser.add_argument("--run", help="results: rules version to report; default is the current one")
     args = parser.parse_args()
     if args.command == "replay" and not (args.symbol and args.news and args.day):
@@ -227,10 +242,14 @@ def main() -> int:
     if args.command == "telegram":
         print(alerts.setup())
         return 0
+    if args.command == "feed":
+        print(feed_report(args.data_dir, args.day, args.compare))
+        return 0
     store = Store(args.data_dir / "newstrade.sqlite")
     try:
         if args.command == "report":
             print(report(store))
+            print("\nWebSocket feed: see `newstrade feed`.")
             return 0
         stop = threading.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):

@@ -410,3 +410,42 @@ def test_unjoined_copy_of_the_same_news_cannot_signal_again(world):
     assert "about the same time" in t._blocked_by_history(copy, TODAY)
     later = row | {"event_id": 3, "first_published_at": "2026-12-29T21:30:00+05:30"}
     assert t._blocked_by_history(later, TODAY) == ""
+
+
+def test_reconnect_or_change_of_price_source_does_not_repeat_a_signal(world, monkeypatch):
+    """The trigger candle is delivered by REST, then again and slightly revised by the WebSocket feed."""
+    from newstrade.pricesource import PriceSource
+    from newstrade.wscandles import Bar, Ohlc
+
+    t, row, sent, _, stock = world
+    key = stock_key(stock)
+    monkeypatch.setattr(market, "last_minutes", lambda keys: {})
+    feed = type("Feed", (), {"day": TODAY, "ok": True, "held": {}})()
+    feed.healthy = lambda: feed.ok
+    feed.bars = lambda k: feed.held.get(k, {})
+
+    def bars(*candles):
+        return {m: Bar(m, *c, 0, 0, 1, True, final=c, source="exchange") for m, c in candles}
+
+    t.consider(row, reaction(price=101.3), AT)
+    assert len(sent) == 1
+
+    source, prices = PriceSource(feed), t.watcher.prices
+    revised = (21, Ohlc(101.3, 101.36, 101.27, 101.31, 205.0))
+    feed.held = {key: bars(revised)}
+    for ok in (False, True, False, True):  # drops out and comes back
+        feed.ok = ok
+        with prices.db:
+            prices.db.execute("DELETE FROM candles WHERE key=? AND minute=21", (key,))
+        source.fill(prices, {key}, TODAY, 22)
+        if ok:
+            assert prices.session(key, TODAY)[-1].close == 101.31  # the feed's candle is really in use
+            t.consider(row, reaction(price=101.31), AT)
+    assert len(sent) == 1
+
+    later = AT + timedelta(minutes=1)
+    feed.held = {key: bars(revised, (22, Ohlc(101.31, 101.6, 101.3, 101.55, 400.0)))}
+    source.fill(prices, {key}, TODAY, 23)
+    t._checked.clear()  # as after a restart
+    t.consider(row, reaction(price=101.55), later)
+    assert len(sent) == 1

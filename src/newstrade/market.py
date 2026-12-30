@@ -11,6 +11,7 @@ from newstrade import upstox
 from newstrade.config import HISTORY_DAYS
 from newstrade.feeds import IST
 from newstrade.universe import Stock
+from newstrade.wscandles import Ohlc
 
 SESSION_MINUTES = 375  # 9:15 to 15:30; the closing auction is not used
 OPEN_MINUTE = 9 * 60 + 15
@@ -186,4 +187,22 @@ def quotes(keys: list[str]) -> dict[str, Quote]:
             q.get("lower_circuit_limit"), q.get("upper_circuit_limit"),
             datetime.fromtimestamp(traded / 1000, IST) if traded else None,
         )  # fmt: skip
+    return found
+
+
+def last_minutes(keys: list[str]) -> dict[str, dict[int, Ohlc]]:
+    """The newest one or two 1-minute candles of each instrument, by start time in ms.
+
+    Unlike the intraday endpoint this one is not cached, so the last finished minute is there at
+    once. If a minute is in neither field, the instrument did not trade in it. The later candle may
+    still be forming, so callers must ask for the minute they want.
+    """
+    found: dict[str, dict[int, Ohlc]] = {}
+    for i in range(0, len(keys), 500):  # Upstox's limit per request
+        params = {"instrument_key": ",".join(keys[i : i + 500]), "interval": "I1"}
+        for q in (upstox.get("/v3/market-quote/ohlc", params).get("data") or {}).values():
+            candles = [c for c in (q.get("prev_ohlc"), q.get("live_ohlc")) if c]
+            found[q["instrument_token"]] = {
+                int(c["ts"]): Ohlc(c["open"], c["high"], c["low"], c["close"], c.get("volume") or 0) for c in candles
+            }
     return found
