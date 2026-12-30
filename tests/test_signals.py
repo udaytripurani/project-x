@@ -114,9 +114,9 @@ def test_good_setup_passes():
     [
         ({"status": "CREDIBLE_UNCONFIRMED"}, "credible_unconfirmed"),
         ({"sentiment": "negative"}, "news is negative"),
-        ({"nqs": 59, "reaction": reaction(score=90)}, "news score"),
+        ({"nqs": 69, "reaction": reaction(score=100)}, "news score"),
         ({"nqs": 90, "reaction": reaction(score=59)}, "market score"),
-        ({"nqs": 65, "reaction": reaction(score=70)}, "combined"),
+        ({"nqs": 72, "reaction": reaction(score=62)}, "combined"),
         ({"reaction": reaction(kind="negative")}, "reaction is negative"),
         ({"reaction": reaction(state="unknown")}, "extension is unknown"),
         ({"arrived_stale": True}, "already old"),

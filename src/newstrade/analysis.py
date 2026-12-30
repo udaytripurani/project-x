@@ -33,6 +33,24 @@ CREATE TABLE IF NOT EXISTS analyses (
     about_company INTEGER NOT NULL, summary TEXT NOT NULL, nqs INTEGER NOT NULL, facts TEXT NOT NULL,
     score TEXT NOT NULL, flags TEXT NOT NULL
 );
+-- Every analysis ever made, since `analyses` keeps only the latest. `saved_at` is when it took effect.
+CREATE TABLE IF NOT EXISTS analysis_versions (
+    id INTEGER PRIMARY KEY, saved_at TEXT NOT NULL, prompt_version TEXT NOT NULL, event_id INTEGER NOT NULL,
+    input_hash TEXT NOT NULL, status TEXT NOT NULL, sentiment TEXT NOT NULL, category TEXT NOT NULL,
+    about_company INTEGER NOT NULL, summary TEXT NOT NULL, nqs INTEGER NOT NULL, facts TEXT NOT NULL,
+    score TEXT NOT NULL, flags TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS analysis_versions_event ON analysis_versions(event_id, saved_at);
+"""
+# Analyses made before versions were kept. The LLM call tells when the latest one was made.
+KEEP_CURRENT = """
+INSERT INTO analysis_versions (saved_at, prompt_version, event_id, input_hash, status, sentiment, category,
+    about_company, summary, nqs, facts, score, flags)
+SELECT COALESCE(c.called_at, a.analysed_at), COALESCE(c.prompt_version, ''), a.event_id, a.input_hash, a.status,
+    a.sentiment, a.category, a.about_company, a.summary, a.nqs, a.facts, a.score, a.flags
+FROM analyses a
+LEFT JOIN llm_calls c ON c.id=(SELECT MAX(id) FROM llm_calls WHERE event_id=a.event_id AND error='')
+WHERE a.event_id NOT IN (SELECT event_id FROM analysis_versions)
 """
 FINANCIALS_REFRESH = timedelta(days=30)
 MAX_REPORTS_PER_EVENT = 5
@@ -53,6 +71,8 @@ class Analyser:
     def __init__(self, store: Store, universe: Universe):
         self.store, self.db, self.universe = store, store.db, universe
         self.db.executescript(SCHEMA)
+        with self.db:
+            self.db.execute(KEEP_CURRENT)
 
     # Company financials
 
@@ -209,14 +229,23 @@ class Analyser:
         return [f"{r['first_published_at'][:10]}: {r['text'][:160]}" for r in rows]
 
     def _repeated(self, event, facts: dict, amount: float | None) -> bool:
-        """An earlier analysed event with the same category and amount."""
-        if amount is None:
-            return False
+        """An earlier analysed event with the same category and amount, or a filing of the same results."""
         rows = self.db.execute(
-            "SELECT score FROM analyses JOIN events ON events.id=event_id"
+            "SELECT facts, score, has_official FROM analyses JOIN events ON events.id=event_id"
             " WHERE symbol=? AND events.id!=? AND category=? AND first_published_at<?",
             (event["symbol"], event["id"], facts["category"], event["first_published_at"]),
-        )
+        ).fetchall()
+        if facts["category"] == "earnings" and facts["results_period_quote"]:
+            today = datetime.fromisoformat(event["first_published_at"]).date()
+            period = scoring.results_period(facts["results_period_quote"], today)
+            for r in rows if period else ():
+                old = json.loads(r["facts"])
+                # A filing without the profit change was not the whole news, so it does not count.
+                if r["has_official"] and old["profit_change_quote"] and old.get("results_period_quote"):
+                    if scoring.results_period(old["results_period_quote"], today) == period:
+                        return True
+        if amount is None:
+            return False
         earlier = (json.loads(r["score"])["amount_crore"] for r in rows)
         return any(e is not None and abs(e - amount) <= 0.02 * amount for e in earlier)
 
@@ -334,6 +363,12 @@ class Analyser:
                 json.dumps(facts), json.dumps(asdict(score)), json.dumps(flags + quote_flags + score.flags),
             ),
         )  # fmt: skip
+        self.db.execute(
+            "INSERT INTO analysis_versions (saved_at, prompt_version, event_id, input_hash, status, sentiment, category,"
+            " about_company, summary, nqs, facts, score, flags) SELECT ?, ?, event_id, input_hash, status, sentiment,"
+            " category, about_company, summary, nqs, facts, score, flags FROM analyses WHERE event_id=?",
+            (datetime.now(IST).isoformat(), llm.PROMPT_VERSION, event["id"]),
+        )
 
 
 def qualifying(store: Store, since: datetime) -> tuple[list[dict], dict[str, int]]:

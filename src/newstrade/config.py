@@ -28,6 +28,7 @@ DETAIL_POINTS = 10
 FULL_SIZE_REVENUE_SHARE = 0.20  # an amount this large against yearly revenue earns full size points
 FULL_SIZE_PROFIT_CHANGE = 50.0  # percent
 FINANCIALS_MAX_AGE_MONTHS = 21
+RESULTS_MAX_AGE_DAYS = 60  # SEBI allows 45 days after a quarter and 60 after a year; later reports look back
 
 
 def load_env(path: Path = Path(".env")) -> None:
@@ -59,7 +60,7 @@ MAX_MONITORED = 25  # keeps candle and quote polling inside Upstox's 2,000 calls
 QUOTE_SECONDS = 10
 
 # Signal rules (docs/SPEC.md sections 8 to 10). Changing any of these starts a new test run.
-MIN_NQS = 60
+MIN_NQS = 70  # the same as the blend, so a high market score cannot make up for average news
 MIN_MRS = 60
 MIN_BLEND = 70
 WEAK_MARKET_ADR = 0.5

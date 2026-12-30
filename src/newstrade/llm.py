@@ -17,17 +17,17 @@ from newstrade.config import (
     LLM_URL,
 )
 
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 
 CATEGORIES = (
     "order_win", "earnings", "guidance", "acquisition", "stake_sale", "regulatory_approval",
     "capacity_expansion", "partnership", "fundraising", "shareholder_payout", "management_change",
     "legal_or_penalty", "operational_problem", "analyst_view", "price_commentary", "other",
 )  # fmt: skip
-STAGES = ("rumour", "discussion", "negotiation", "proposed", "signed", "completed")
+STAGES = ("rumour", "discussion", "negotiation", "proposed", "approved", "signed", "completed")
 ATTRIBUTIONS = ("company_or_authority", "named_source", "anonymous_source", "not_stated")
 AMOUNT_KINDS = (
-    "order_value", "deal_value", "investment", "funds_raised", "tax_or_penalty", "revenue", "profit", "other",
+    "order_value", "deal_value", "investment", "loan_given", "funds_raised", "tax_or_penalty", "revenue", "profit", "other",
 )  # fmt: skip
 
 
@@ -44,6 +44,7 @@ _FIELDS: dict[str, dict] = {
     "main_amount_quote": _nullable("string"),
     "main_amount_kind": {"type": ["string", "null"], "enum": [*AMOUNT_KINDS, None]},
     "profit_change_quote": _nullable("string"),
+    "results_period_quote": _nullable("string"),
     "contract_years": _nullable("number"),
     "counterparty": _nullable("string"),
     "timeline_quote": _nullable("string"),
@@ -69,7 +70,7 @@ Fields:
 - about_company: true only if the news is mainly about something the named company did or that happened to it. False if it is a customer, lender, broker or passing mention.
 - summary: one plain sentence, at most 25 words.
 - category: choose by what happened to the named company, not by who approved or announced it. If none clearly fits, use other.
-  order_win = the company received an order or contract, including when the headline is about the share price reacting to it.
+  order_win = the company received an order or contract, including when the headline is about the share price reacting to it. A loan the company gives is never an order; use other.
   earnings = new results being published now; an article looking back at earlier results is price_commentary. guidance = the company's own forecast or target.
   acquisition = the company buys a business or a stake in one, even if its board or a regulator approved it.
   stake_sale = the company sells a business or stake, or its own shareholder buys or sells its shares.
@@ -82,13 +83,17 @@ Fields:
   analyst_view = broker ratings, targets and stock picks. price_commentary = share price moves with no new event.
   other = product launches and routine notices: trading window, record date, interest or redemption payment, employee shares, meetings, notices that do not say what happened.
 - sentiment: effect on the named company's business, not on its share price.
-- stage:
-  rumour = unconfirmed talk. discussion = early talks. negotiation = terms being negotiated.
-  proposed = planned, bid submitted, lowest bidder (L1), or awaiting approval.
+- stage: of the event that main_amount_quote and category describe.
+  rumour = unconfirmed talk. discussion = early talks, or an opportunity or bid pipeline. negotiation = terms being negotiated.
+  proposed = planned, targeted, bid submitted, lowest bidder (L1), or a board approval that lacks any of the three things named under approved.
+  approved = the company's board has approved a specific deal with a named other party and a stated amount, but it is not signed or still needs shareholders, regulators or a court. Never for the company's own spending plans or for raising money from unnamed investors.
   signed = order or contract received, won, bagged or awarded, letter of award, or agreement signed.
   completed = already finished: results published, deal closed, plant running, person resigned or appointed.
-- main_amount_quote: the most important money amount for the named company, copied exactly from the text with its currency and unit, for example "Rs 800 crore". If an order and other amounts appear, use the order.
+- main_amount_quote: the most important money amount for the named company, copied exactly from the text with its currency and unit, for example "Rs 800 crore". If an order and other amounts appear, use the order. Null if the only amounts are background, such as an older plan or the size of the market.
+- main_amount_kind: order_value = an order or contract the company received. deal_value = price of a business or stake bought or sold. investment = the company's own spending on plants or projects.
+  loan_given = money the company lends to others, including loan agreements signed by a lender. funds_raised = money the company borrows or raises.
 - profit_change_quote: the yearly change in profit, copied exactly with its percent sign, for example "up 32%". Null unless the text states a profit change.
+- results_period_quote: the quarter or year that the results are for, copied exactly, for example "Q2 FY27" or "quarter ended September 30, 2026". Null if the news is not about results.
 - contract_years: length of the contract in years, only if stated.
 - counterparty: the customer, partner, target or authority, if named.
 - timeline_quote: when it will be delivered or take effect, copied exactly.

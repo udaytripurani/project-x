@@ -26,6 +26,7 @@ FACTS = {
     "main_amount_quote": "Rs 800 crore",
     "main_amount_kind": "order_value",
     "profit_change_quote": None,
+    "results_period_quote": None,
     "contract_years": 2,
     "counterparty": "BMTC",
     "timeline_quote": "by March 2028",
@@ -166,6 +167,48 @@ def test_tax_demand_does_not_earn_size_points():
 def test_repeated_and_old_news_loses_newness():
     parts = lambda **k: scoring.news_quality(FACTS, FIN, NOW.date(), **k).parts["newness"]  # noqa: E731
     assert [parts(days_old=0, repeated=False), parts(days_old=2, repeated=False), parts(days_old=0, repeated=True)] == [20, 10, 0]
+
+
+@pytest.mark.parametrize(
+    "quote, end",
+    [
+        ("Q2 FY27", date(2026, 9, 30)),
+        ("Q2FY2026-27", date(2026, 9, 30)),
+        ("2QFY27", date(2026, 9, 30)),
+        ("Q4 FY26", date(2026, 3, 31)),
+        ("Q2 FY27 against Q2 FY26", date(2026, 9, 30)),
+        ("Q2", date(2026, 9, 30)),
+        ("Q3", date(2025, 12, 31)),  # this year's third quarter has not ended yet
+        ("second quarter", date(2026, 9, 30)),
+        ("H1 FY27", date(2026, 9, 30)),
+        ("quarter ended September 30, 2026", date(2026, 9, 30)),
+        ("Q2 ended 30th September, 2025", date(2025, 9, 30)),
+        ("quarter ended 30.09.2026", date(2026, 9, 30)),
+        ("July-September quarter", date(2026, 9, 30)),
+        ("FY26", date(2026, 3, 31)),
+        ("the period", None),
+    ],
+)
+def test_results_period(quote, end):
+    assert scoring.results_period(quote, NOW.date()) == end
+
+
+def test_old_results_earn_nothing_for_size_or_newness():
+    f = facts(category="earnings", stage="completed", profit_change_quote="up 65%", results_period_quote="Q2 FY27", main_amount_kind="profit")
+    old = scoring.news_quality(f, FIN, date(2026, 12, 30), 0, False)
+    assert (old.parts["size"], old.parts["newness"]) == (0, 0) and any("old results" in x for x in old.flags)
+    fresh = scoring.news_quality(f, FIN, date(2026, 11, 14), 0, False)
+    assert (fresh.parts["size"], fresh.parts["newness"]) == (40, 20)
+
+
+def test_loan_given_is_not_an_order():
+    score = scoring.news_quality(facts(main_amount_kind="loan_given"), FIN, NOW.date(), 0, False)
+    assert (score.parts["size"], score.parts["category"]) == (0, 4) and score.total < config.MIN_NQS
+
+
+def test_plan_earns_less_than_a_signed_deal():
+    sizes = [scoring.news_quality(facts(stage=s), FIN, NOW.date(), 0, False).parts["size"] for s in ("signed", "approved", "proposed", "discussion")]
+    assert sizes == [40, 32, 20, 4]
 
 
 # Upstox
@@ -317,6 +360,39 @@ def test_filing_reaches_the_watchlist_once(store, universe, analyser):
     assert (row["symbol"], row["status"], row["nqs"]) == ("OLECTRA", "CONFIRMED", 100)
     assert analyser.analyse(SINCE, NOW, "k", 10)["unchanged"] == 1
     assert store.db.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] == 1
+
+
+def test_every_version_of_a_score_is_kept(store, universe, analyser, monkeypatch):
+    add(store, universe, NSE, "Olectra Greentech Limited", "informed about order")
+    analyser.analyse(SINCE, NOW, "k", 10)
+    with store.db:  # as in a database from before versions were kept
+        store.db.execute("DELETE FROM analysis_versions")
+    analysis.Analyser(store, universe)
+    analyser = analysis.Analyser(store, universe)
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "next")
+    monkeypatch.setattr(llm, "extract", lambda prompt, key: reply(facts(stage="proposed")))
+    analyser.analyse(SINCE, NOW, "k", 10)
+    rows = store.db.execute("SELECT nqs, prompt_version, saved_at FROM analysis_versions ORDER BY id").fetchall()
+    assert [r["nqs"] for r in rows] == [100, 75] and rows[1]["prompt_version"] == "next"
+    assert rows[0]["saved_at"] < rows[1]["saved_at"]
+    assert store.db.execute("SELECT nqs FROM analyses").fetchall()[0][0] == 75
+
+
+def test_second_filing_of_the_same_results_is_a_repeat(store, universe, analyser, monkeypatch):
+    results = facts(
+        category="earnings", stage="completed", main_amount_quote=None, main_amount_kind=None, contract_years=None,
+        counterparty=None, timeline_quote=None, profit_change_quote="up 65%", results_period_quote="September 30, 2026",
+    )  # fmt: skip
+    text = "Net profit up 65% for the quarter ended September 30, 2026"
+    monkeypatch.setattr(config, "RESULTS_MAX_AGE_DAYS", 100)
+    monkeypatch.setattr(filings, "fetch_text", lambda link: (f"{text} {link}" + " word" * 5, ""))
+    monkeypatch.setattr(filings, "same_document", lambda *a: False)
+    monkeypatch.setattr(llm, "extract", lambda prompt, key: reply(results))
+    for n, at in ((1, "08:00:00"), (2, "08:20:00")):
+        add(store, universe, NSE, "Olectra Greentech Limited", f"informed about results {n}", link=f"https://x/{n}", when=f"30-Dec-2026 {at}")
+        analyser.analyse(SINCE, NOW, "k", 10)
+    rows = store.db.execute("SELECT score FROM analyses ORDER BY event_id").fetchall()
+    assert [json.loads(r["score"])["parts"]["newness"] for r in rows] == [20, 0]
 
 
 def test_news_before_the_close_and_routine_filings_are_ignored(store, universe, analyser):

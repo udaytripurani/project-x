@@ -34,7 +34,7 @@ Copy `.env.example` to `.env` and add the Architect Inference and Upstox keys fi
 ```
 
 The list is a watchlist, not a set of trade signals. LLM limits are in `src/newstrade/config.py`.
-Every prompt and reply is stored in the `llm_calls` table.
+Every prompt and reply is stored in the `llm_calls` table, and every version of a score in `analysis_versions`.
 
 ## Market reaction
 

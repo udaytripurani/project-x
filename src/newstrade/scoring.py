@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from newstrade import config
 from newstrade.upstox import Financials
@@ -27,7 +27,9 @@ CATEGORY_WEIGHT = {
     "analyst_view": 0.0,
     "price_commentary": 0.0,
 }
-STAGE_WEIGHT = {"completed": 1.0, "signed": 1.0, "proposed": 0.5, "negotiation": 0.3, "discussion": 0.1, "rumour": 0.0}
+STAGE_WEIGHT = {"completed": 1.0, "signed": 1.0, "approved": 0.8, "proposed": 0.5, "negotiation": 0.3, "discussion": 0.1, "rumour": 0.0}
+# A loan given is a lender's daily business, not an order, whatever the LLM calls the event.
+LOAN_AS_OTHER = ("order_win", "partnership", "acquisition", "capacity_expansion")
 NOVELTY_WEIGHT = {"new": 1.0, "update": 0.5, "repeat": 0.0}
 
 CREDIBLE_PUBLISHERS = {
@@ -93,6 +95,54 @@ def percent(quote: str) -> float | None:
     return -value if _FALL.search(quote) else value
 
 
+_QUARTER_ENDS = {1: (6, 30), 2: (9, 30), 3: (12, 31), 4: (3, 31)}
+_END_MONTHS = {"mar": 4, "jun": 1, "sep": 2, "dec": 3}
+_ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4}
+_FY = re.compile(r"(?:fy|financial year|fiscal(?: year)?)\s*'?(\d{4}|\d{2})(?:\s*[-/]\s*(\d{4}|\d{2}))?(?!\d)")
+_QUARTER = re.compile(r"\bq\s*([1-4])(?!\d)|\b([1-4])\s*q(?![a-eg-z])|\b(first|second|third|fourth) quarter")
+_HALF = re.compile(r"\bh\s*([12])(?!\d)|\b(first|second) half")
+_NUMERIC_DATE = re.compile(r"\b\d{1,2}[./-](\d{1,2})[./-](\d{4})\b")
+_END_MONTH = re.compile(r"\b(mar|jun|sep|dec)[a-z]*\b(?:\s+\d{1,2}(?:st|nd|rd|th)?\b)?[\s,']*(\d{4})?")
+
+
+def results_period(quote: str, today: date) -> date | None:
+    """Last day of the quarter or year that results are for. The latest one named, as others are comparisons.
+
+    Assumes a financial year ending in March. Without a year, the latest such quarter that has ended.
+    """
+    text = normalise(quote)
+    found: list[date] = []
+
+    def add(quarter: int, year: int | None) -> None:
+        month, day = _QUARTER_ENDS[quarter]
+        if year is None:
+            year = today.year if date(today.year, month, day) <= today else today.year - 1
+        found.append(date(year, month, day))
+
+    years = []
+    for m in _FY.finditer(text):
+        year = int(m[2] or m[1])
+        years.append(year if year > 99 else 2000 + year)
+    year = max(years, default=None)
+    quarters = [int(m[1] or m[2] or _ORDINALS[m[3]]) for m in _QUARTER.finditer(text)]
+    quarters += [2 * int(m[1] or _ORDINALS[m[2]]) for m in _HALF.finditer(text)]
+    for quarter in quarters:
+        add(quarter, year if year is None or quarter == 4 else year - 1)
+    dated = [(q, int(m[2])) for m in _NUMERIC_DATE.finditer(text) for q, (month, _) in _QUARTER_ENDS.items() if int(m[1]) == month]
+    for m in _END_MONTH.finditer(text):
+        if m[2]:
+            dated.append((_END_MONTHS[m[1]], int(m[2])))
+        elif not quarters:
+            add(_END_MONTHS[m[1]], None)
+    if dated:  # a full date is clearer than a quarter's number
+        found.clear()
+        for quarter, year in dated:
+            add(quarter, year)
+    if not found and year:
+        add(4, year)
+    return max((d for d in found if d <= today), default=None)
+
+
 def verification(official: bool, publishers: set[str], facts: dict) -> str:
     """Status from the evidence we hold. Articles saying a filing exists are not the filing."""
     if facts["company_response"] == "denied":
@@ -121,7 +171,7 @@ class Score:
 def check_quotes(facts: dict, source: str) -> tuple[dict, list[str]]:
     """Drop every figure the LLM did not copy from the source."""
     facts, flags = dict(facts), []
-    for name in ("main_amount_quote", "profit_change_quote", "timeline_quote"):
+    for name in ("main_amount_quote", "profit_change_quote", "results_period_quote", "timeline_quote"):
         if facts[name] and not quoted(facts[name], source):
             flags.append(f"{name.removesuffix('_quote')} not in source, ignored")
             facts[name] = None
@@ -181,24 +231,39 @@ def news_quality(facts: dict, financials: Financials | None, today: date, days_o
             flags.append(f"company revenue is {age} months old, not used")
         elif amount is not None and facts["main_amount_kind"] in ("order_value", "deal_value", "investment"):
             share = amount / max(1.0, facts["contract_years"] or 1.0) / financials.revenue
-            size = min(1.0, share / config.FULL_SIZE_REVENUE_SHARE)
+            # A plan or a low bid may never become a deal, so it earns only part of the size points.
+            size = min(1.0, share / config.FULL_SIZE_REVENUE_SHARE) * STAGE_WEIGHT[facts["stage"]]
+            if STAGE_WEIGHT[facts["stage"]] < 1:
+                flags.append(f"{facts['stage']}, not signed: size points reduced")
 
     if facts["category"] == "earnings" and facts["profit_change_quote"]:
         change = percent(facts["profit_change_quote"])
         if change is not None and change > 0:
             size = max(size, min(1.0, change / config.FULL_SIZE_PROFIT_CHANGE))
+    old_results = False
+    if facts["category"] == "earnings":
+        period = results_period(facts["results_period_quote"], today) if facts["results_period_quote"] else None
+        if period is None:
+            flags.append("results period not known")
+        elif today - period > timedelta(days=config.RESULTS_MAX_AGE_DAYS):
+            old_results, size = True, 0.0
+            flags.append(f"old results, for the period to {period:%d %b %Y}")
     if size == 0 and facts["category"] in ("order_win", "acquisition", "earnings"):
         flags.append("size not known")
 
-    newness = 0.0 if repeated else NOVELTY_WEIGHT[facts["novelty"]]
+    newness = 0.0 if repeated or old_results else NOVELTY_WEIGHT[facts["novelty"]]
     if days_old >= 1:  # weekend and holiday news has had time to be read
         newness *= 0.5
+    category = facts["category"]
+    if facts["main_amount_kind"] == "loan_given" and category in LOAN_AS_OTHER:
+        category = "other"
+        flags.append("a loan given, not an order")
     # Order, amount, customer and timing are what make a disclosure checkable.
     detail = 0.4 * (amount is not None) + 0.3 * bool(facts["counterparty"]) + 0.3 * bool(facts["timeline_quote"])
 
     parts = {
         "size": round(config.SIZE_POINTS * size),
-        "category": round(config.CATEGORY_POINTS * CATEGORY_WEIGHT[facts["category"]]),
+        "category": round(config.CATEGORY_POINTS * CATEGORY_WEIGHT[category]),
         "newness": round(config.NEWNESS_POINTS * newness),
         "stage": round(config.STAGE_POINTS * STAGE_WEIGHT[facts["stage"]]),
         "detail": round(config.DETAIL_POINTS * detail),

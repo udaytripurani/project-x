@@ -135,7 +135,7 @@ The LLM returns structured facts and does not give a score:
 
 - What happened, catalyst category and sentiment.
 - Order value, contract duration, counterparty and other stated figures. If a report omits the contract length, Python takes it from another report of the same order.
-- Stage: rumour, discussion, negotiation, proposed, signed or completed.
+- Stage: rumour, discussion, negotiation, proposed, approved, signed or completed.
 - Whether the news is new, and whether its impact is short or long term.
 - Effect on revenue, earnings, margins or growth.
 - For unconfirmed reports: original publisher, publication time, named or anonymous sources, number of independent sources, company response, and confidence.
@@ -155,6 +155,11 @@ Python calculates NQS from 0 to 100. Price movement is never an input.
 | Completeness of financial detail | 10 |
 
 Negative news blocks a long signal whatever the score. Company revenue and profit come from Upstox's fundamentals API. Store the reporting period with each figure. If data is missing or out of date, size scores zero and the item is flagged.
+
+- **Old results:** results for a period that ended more than 60 days ago count as a repeat and earn no size points. So does a later report of results already filed.
+- **Loans given:** money a lender lends is not an order. It earns no size points and counts as category "other".
+- **Plans:** size points are multiplied by the stage: signed or completed 1, approved 0.8 (the board approved a specific deal with a named party and amount), proposed 0.5, negotiation 0.3, discussion 0.1.
+- Every version of an analysis is kept in `analysis_versions` with the time it was made.
 
 ## 6. Market data
 
@@ -243,7 +248,7 @@ Monitoring starts at 9:15. There is no fixed waiting period, but the earliest po
 Every condition must hold:
 
 1. Status is CONFIRMED and sentiment is positive.
-2. NQS is at least 60 and MRS is at least 60.
+2. NQS is at least 70 and MRS is at least 60. NQS has the higher minimum so that a strong market score cannot make up for average news.
 3. The 50/50 blend of NQS and MRS is at least 70.
 4. The extension state permits a new entry.
 5. One setup is confirmed.
