@@ -56,7 +56,7 @@ NOT_COMPANIES = (
 
 # Endings that headlines usually drop: "HDFC Life Insurance Company" becomes "HDFC Life".
 _GENERIC_ENDINGS = frozenset(
-    "company corporation industries enterprises insurance general financial services "
+    "co company corp corporation industries enterprises insurance general financial services "
     "technologies laboratories pharmaceuticals international india".split()
 )
 # Brokers quoted in headlines about other companies. Only their full names count.
@@ -115,16 +115,27 @@ def _short_name(name: str) -> str | None:
     """Drop generic endings, keeping at least two words."""
     words = _SUFFIX.sub("", name).strip(" .").split()
     full = len(words)
-    while len(words) > 2 and words[-1].lower() in _GENERIC_ENDINGS:
+    while len(words) > 2 and words[-1].strip("().,").lower() in _GENERIC_ENDINGS:
         words.pop()
     if len(words) == full or words[-1].lower() in ("of", "and", "&"):  # "State Bank of"
         return None
     return " ".join(words)
 
 
-def _phrase_pattern(phrase: str) -> str:
+def _phrase_pattern(phrase: str, exact: bool) -> str:
+    """Regex for a name. Unless `exact`, capitals may differ inside words: "YES Bank", "RailTel".
+
+    The first letter of each word must still be a capital, so "Indian oil imports" is not Indian Oil.
+    """
     parts = re.split(r"[\s\-]+", phrase.strip())
-    return r"[\s\-]+".join(re.escape(p) for p in parts)
+    if exact:
+        return r"[\s\-]+".join(re.escape(p) for p in parts)
+    return r"[\s\-]+".join(
+        "(?:&|(?i:and))" if p.lower() in ("&", "and")
+        else f"(?i:{re.escape(p)})" if p[0].islower() or p.lower() == "of"
+        else f"{re.escape(p[0])}(?i:{re.escape(p[1:])})"
+        for p in parts
+    )  # fmt: skip
 
 
 def _has_context(text: str, words: Iterable[str]) -> bool:
@@ -158,12 +169,14 @@ class Universe:
         phrases.update(dict.fromkeys(NOT_COMPANIES))
         self._phrases = {p: sym for p, sym in phrases.items() if len(p) >= 3}
 
+        # Symbols and one-word names in capitals match only as written: "Clean" is not CLEAN.
+        exact = {p for p in self._phrases if p in self.stocks or (p.isupper() and len(p.split()) == 1)}
         # Longest first, so "HDFC Life Insurance" is not also read as a shorter name.
         ordered = sorted(self._phrases, key=len, reverse=True)
-        self._lookup = {self._norm(p): sym for p, sym in self._phrases.items()}
-        # Case-sensitive: "Trident" the company, not every lowercase word.
+        self._lookup = {self._fold(p): self._phrases[p] for p in ordered if p not in exact}
+        self._lookup |= {self._norm(p): self._phrases[p] for p in exact}
         self._regex = (
-            re.compile(r"(?<![\w&])(" + "|".join(map(_phrase_pattern, ordered)) + r")(?![\w&])")
+            re.compile(r"(?<![\w&])(" + "|".join(_phrase_pattern(p, p in exact) for p in ordered) + r")(?![\w&])")
             if ordered
             else None
         )
@@ -171,6 +184,10 @@ class Universe:
     @staticmethod
     def _norm(phrase: str) -> str:
         return re.sub(r"[\s\-]+", " ", phrase.strip())
+
+    @classmethod
+    def _fold(cls, phrase: str) -> str:
+        return cls._norm(phrase).lower().replace("&", "and")
 
     @classmethod
     def from_csv(cls, path: Path, all_equities: Path) -> Universe:
@@ -204,7 +221,7 @@ class Universe:
             context = AMBIGUOUS.get(phrase.lower())
             if context and not _has_context(text, context):
                 continue
-            symbol = self._lookup[phrase]
+            symbol = self._lookup[phrase] if phrase in self._lookup else self._lookup[self._fold(phrase)]
             if symbol and symbol not in found:
                 found.append(symbol)
         return found if len(found) <= MAX_COMPANIES_PER_HEADLINE else []

@@ -144,6 +144,45 @@ def test_text_mapping(universe, text, expected):
     assert universe.match_headline(text) == expected
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("INDIAN HOTELS SIGNS 5 NEW PROPERTIES", ["INDHOTEL"]),
+        ("INFOSYS WINS DEAL", ["INFY"]),
+        ("CYIENT DLM CUTS GUIDANCE", []),  # still another company
+        ("TITAN SUBMERSIBLE INQUIRY ENDS", []),  # still needs context
+        ("YES Bank board to weigh fundraise", ["YESBANK"]),
+        ("RailTel Corporation of India bags order", ["RAILTEL"]),
+        ("Lloyds Metals and Energy signs deal", ["LLOYDSME"]),
+        ("Indian Hotels to open 10 hotels", ["INDHOTEL"]),
+        ("Indian Hotels Co. to open 10 hotels", ["INDHOTEL"]),
+        ("Indian Hotels Company to open 10 hotels", ["INDHOTEL"]),
+        ("Dixon Technologies ends venture", ["DIXON"]),
+        ("Indian Oil raises prices", ["IOC"]),
+        ("Indian oil imports rise", []),
+        ("Clean energy push gathers pace", []),
+        ("Clean Science and Technology wins order", ["CLEAN"]),
+        ("Crisil sees growth at 7%", []),  # a rating agency's opinion, not news about CRISIL
+    ],
+)
+def test_names_written_differently_from_the_list(text, expected):
+    names = {
+        "INDHOTEL": "Indian Hotels Co. Ltd.",
+        "INFY": "Infosys Ltd.",
+        "CYIENT": "Cyient Ltd.",
+        "TITAN": "Titan Company Ltd.",
+        "YESBANK": "Yes Bank Ltd.",
+        "RAILTEL": "Railtel Corporation Of India Ltd.",
+        "LLOYDSME": "Lloyds Metals And Energy Ltd.",
+        "DIXON": "Dixon Technologies (India) Ltd.",
+        "IOC": "Indian Oil Corporation Ltd.",
+        "CLEAN": "Clean Science and Technology Ltd.",
+        "CRISIL": "CRISIL Ltd.",
+    }
+    universe = Universe((Stock(s, n, "Sector", "ISIN") for s, n in names.items()), ["Cyient DLM Limited"])
+    assert universe.match_headline(text) == expected
+
+
 def test_corporate_action_title_with_ex_date(universe):
     assert universe.match_filing("Bharat Electronics Limited - Ex-Date: 31-Dec-2026", "https://x/a") == ["BEL"]
 
